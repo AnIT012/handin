@@ -445,7 +445,7 @@ describe("wiring the Stop hook", () => {
     const stop = (twice["hooks"] as Json)["Stop"] as Json[];
     expect(stop).toHaveLength(2);
     expect(stop[0]).toEqual({ hooks: [{ type: "command", command: "say done" }] });
-    expect(stop[1]["hooks"][0]).toMatchObject({ type: "command", command: cmd, timeout: 1800 });
+    expect(stop[1]["hooks"][0]).toMatchObject({ type: "command", command: cmd, timeout: 600 });
     expect((twice["hooks"] as Json)["PreToolUse"]).toEqual([{ matcher: "Bash" }]);
     expect(twice["model"]).toBe("x");
   });
