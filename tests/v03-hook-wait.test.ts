@@ -359,6 +359,36 @@ describe("handin hook-wait", () => {
     expect(Date.now() - started).toBeLessThan(1500);
   });
 
+  it("stops an Antigravity chat's wait the moment the user types to it", async () => {
+    const { b } = await twoChats();
+    const dir = await tempDir("handin-transcript-");
+    const transcript = join(dir, "transcript.jsonl");
+    const { appendFile } = await import("node:fs/promises");
+    await writeFile(transcript, JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "call_mcp_tool", args: { ToolName: "handin_read", Arguments: { member_id: b["member_id"] } } }] }) + "\n", "utf8");
+    const started = Date.now();
+    const waiting = runHookWait({
+      client: "antigravity",
+      stdinText: JSON.stringify({ conversationId: "conv-7", terminationReason: "NO_TOOL_CALL", transcriptPath: transcript }),
+      maxWaitMs: 5000,
+      pollMs: 50,
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    await appendFile(transcript, JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "are you there?" }) + "\n", "utf8");
+    expect(await waiting).toBe("{}");
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it("keeps watching after a message marked done, so a later question still wakes the chat", async () => {
+    const { claude, anti, a, b } = await twoChats();
+    await anti("handin_post", { member_id: b["member_id"], body: "all done here", to: ["Claude"], done: true });
+    await claude("handin_read", { member_id: a["member_id"] });
+    const transcript = await transcriptWith(a["member_id"]);
+    const waiting = runHookWait({ client: "claude-code", stdinText: JSON.stringify({ session_id: "s-done", transcript_path: transcript }), maxWaitMs: 4000, pollMs: 50 });
+    await new Promise((r) => setTimeout(r, 300));
+    await anti("handin_post", { member_id: b["member_id"], body: "one more question", to: ["Claude"] });
+    expect((JSON.parse(await waiting) as Json)["reason"]).toContain("one more question");
+  });
+
   it("keeps room text inside markers nobody in the room can fake, after its own instructions", async () => {
     const { anti, a, b } = await twoChats();
     const transcript = await transcriptWith(a["member_id"]);

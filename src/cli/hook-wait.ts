@@ -217,12 +217,9 @@ export async function checkSeat(memberId: string, wokenThrough = 0): Promise<Sea
     const unread = unreadFor(projection, memberId, await readCursor(roomDir, memberId));
     const aiTurnsLeft = remainingAiTurns(projection, meta.policy) > 0;
     const wanted = unread.filter((m) => m.seq > wokenThrough && expectsReplyFrom(m, me) && (m.author === "human" || aiTurnsLeft));
-    if (wanted.length === 0) {
-      // Do not hold the user's chat blocked when the latest message closed the exchange (`done: true`).
-      const last = projection.messages[projection.messages.length - 1];
-      if (last && last.done) return { kind: "gone" };
-      return { kind: "quiet" };
-    }
+    // A message marked done does not end the watch: the user's own message to the chat does
+    // (see userMessageQueued), and a later question in the room must still wake the chat.
+    if (wanted.length === 0) return { kind: "quiet" };
     const newest = Math.max(...wanted.map((m) => m.seq));
     return { kind: "wake", code: formatCode(meta.short_code), memberId, messages: unread, newest };
   } catch {
@@ -254,8 +251,9 @@ function fingerprint(lines: readonly RoomLine[]): string {
 }
 
 /**
- * Did the user send this chat a message while it waits? Claude Code writes a
- * `queue-operation` / `enqueue` line to the transcript the moment the user's message comes in.
+ * Did the user send this chat a message while it waits? Both apps write it to the transcript the
+ * moment it comes in, while the turn is still held: Claude Code a `queue-operation` / `enqueue`
+ * line, Antigravity a `USER_INPUT` line.
  * Returns the new file size to watch from next time.
  */
 export async function userMessageQueued(path: string, fromSize: number): Promise<{ queued: boolean; size: number }> {
