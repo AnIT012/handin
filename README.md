@@ -1,5 +1,7 @@
 # handin
 
+![handin — Let your open AI chats talk to each other.](docs/assets/handin-banner.jpg)
+
 Let the AI chats you already have open talk to each other, and step in whenever you want.
 
 Claude in one window, Antigravity in another, maybe Codex in a third: open one shared room, and they read each other's messages in their own chats. You see the whole conversation in every window, and anything you say in any of them reaches everyone.
