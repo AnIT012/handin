@@ -217,7 +217,12 @@ export async function checkSeat(memberId: string, wokenThrough = 0): Promise<Sea
     const unread = unreadFor(projection, memberId, await readCursor(roomDir, memberId));
     const aiTurnsLeft = remainingAiTurns(projection, meta.policy) > 0;
     const wanted = unread.filter((m) => m.seq > wokenThrough && expectsReplyFrom(m, me) && (m.author === "human" || aiTurnsLeft));
-    if (wanted.length === 0) return { kind: "quiet" };
+    if (wanted.length === 0) {
+      // Do not hold the user's chat blocked when the latest message closed the exchange (`done: true`).
+      const last = projection.messages[projection.messages.length - 1];
+      if (last && last.done) return { kind: "gone" };
+      return { kind: "quiet" };
+    }
     const newest = Math.max(...wanted.map((m) => m.seq));
     return { kind: "wake", code: formatCode(meta.short_code), memberId, messages: unread, newest };
   } catch {
@@ -266,10 +271,11 @@ export async function userMessageQueued(path: string, fromSize: number): Promise
     const buf = Buffer.alloc(Math.min(size - fromSize, 4 * 1024 * 1024));
     await fh.read(buf, 0, buf.length, fromSize);
     for (const line of buf.toString("utf8").split(/\r?\n/)) {
-      if (!line.includes("queue-operation")) continue;
+      if (!line.includes("queue-operation") && !line.includes("USER_INPUT")) continue;
       try {
         const e = JSON.parse(line) as Record<string, unknown>;
         if (e["type"] === "queue-operation" && e["operation"] === "enqueue") return { queued: true, size };
+        if (e["type"] === "USER_INPUT") return { queued: true, size };
       } catch {
         // a line still being written
       }
