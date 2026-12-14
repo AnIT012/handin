@@ -1,5 +1,5 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { registryFilePath } from "./room-registry.js";
 
 /**
@@ -82,15 +82,26 @@ export async function forgetSeat(chatKey: string): Promise<void> {
   await writeSeats(doc);
 }
 
+function sameDir(a: string, b: string): boolean {
+  const norm = (p: string) => resolve(p).replace(/[\\/]+$/, "");
+  return process.platform === "win32" ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
+}
+
 /**
- * Seats from this app that joined within `maxAgeMs` and that no other chat has claimed yet,
- * newest first.
+ * Seats from exactly this app that joined within `maxAgeMs` and that no other chat has claimed
+ * yet, newest first. When the hook knows the chat's folder, only seats joined from that folder.
  */
-export async function unclaimedPendingSeats(client: string, nowMs: number, maxAgeMs: number): Promise<PendingSeat[]> {
+export async function unclaimedPendingSeats(
+  client: string,
+  nowMs: number,
+  maxAgeMs: number,
+  cwd?: string | null,
+): Promise<PendingSeat[]> {
   const doc = await readSeats();
   const claimed = new Set(Object.values(doc.bindings).map((b) => b.member_id));
-  const want = client.toLowerCase();
+  const want = client.trim().toLowerCase();
   return doc.pending
-    .filter((p) => p.client.toLowerCase().includes(want) && nowMs - p.at <= maxAgeMs && !claimed.has(p.member_id))
+    .filter((p) => p.client.trim().toLowerCase() === want && nowMs - p.at <= maxAgeMs && !claimed.has(p.member_id))
+    .filter((p) => !cwd || sameDir(p.cwd, cwd))
     .sort((a, b) => b.at - a.at);
 }

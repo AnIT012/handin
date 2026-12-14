@@ -14,9 +14,9 @@ export type HookClient = "claude-code" | "antigravity";
 export const HOOK_CLIENTS: readonly HookClient[] = ["claude-code", "antigravity"];
 
 /** Seats that joined this recently can be claimed by a chat's first Stop hook. */
-const PENDING_SEAT_MAX_AGE_MS = 30 * 60 * 1000;
+const PENDING_SEAT_MAX_AGE_MS = 10 * 60 * 1000;
 const TRANSCRIPT_TAIL_BYTES = 4 * 1024 * 1024;
-const MEMBER_ID_RE = /mb_[0-9A-Z]{4}_[0-9A-Z]{20,32}/g;
+const MEMBER_ID_RE = /^mb_[0-9A-Z]{4}_[0-9A-Z]{20,32}$/;
 
 export function parseHookInput(text: string): Record<string, unknown> {
   try {
@@ -64,7 +64,64 @@ export function stopOutput(client: HookClient): string {
   return client === "claude-code" ? "" : "{}";
 }
 
-/** The last member_id this chat used, found in the tail of its transcript. */
+function isHandinTool(name: unknown, tool?: string): boolean {
+  if (typeof name !== "string") return false;
+  const m = /(?:^|__)(handin_(?:join|read|post|leave))$/.exec(name);
+  return Boolean(m && (!tool || m[1] === tool));
+}
+
+function contentBlocks(entry: unknown): Array<Record<string, unknown>> {
+  if (!entry || typeof entry !== "object") return [];
+  const message = (entry as Record<string, unknown>)["message"];
+  const content = message && typeof message === "object" ? (message as Record<string, unknown>)["content"] : undefined;
+  return Array.isArray(content) ? content.filter((b): b is Record<string, unknown> => Boolean(b) && typeof b === "object") : [];
+}
+
+function resultText(block: Record<string, unknown>): string {
+  const c = block["content"];
+  if (typeof c === "string") return c;
+  if (Array.isArray(c)) {
+    return c.map((p) => (p && typeof p === "object" && typeof (p as Record<string, unknown>)["text"] === "string" ? (p as Record<string, string>)["text"] : "")).join("");
+  }
+  return "";
+}
+
+/**
+ * member_ids this chat itself used, in order: the `member_id` argument of its own handin tool
+ * calls, and the `member_id` that its handin_join calls returned. Text inside messages (where
+ * anyone could write an id) is never read.
+ */
+export function memberIdsFromTranscript(text: string): string[] {
+  const out: string[] = [];
+  const joinCalls = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let entry: Record<string, unknown>;
+    try {
+      entry = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue; // the tail may start mid-line
+    }
+    for (const block of contentBlocks(entry)) {
+      if (entry["type"] === "assistant" && block["type"] === "tool_use" && isHandinTool(block["name"])) {
+        const input = block["input"] as Record<string, unknown> | undefined;
+        const id = input?.["member_id"];
+        if (typeof id === "string" && MEMBER_ID_RE.test(id)) out.push(id);
+        if (isHandinTool(block["name"], "handin_join") && typeof block["id"] === "string") joinCalls.add(block["id"]);
+      } else if (entry["type"] === "user" && block["type"] === "tool_result" && joinCalls.has(String(block["tool_use_id"]))) {
+        try {
+          const id = (JSON.parse(resultText(block)) as Record<string, unknown>)["member_id"];
+          if (typeof id === "string" && MEMBER_ID_RE.test(id)) out.push(id);
+        } catch {
+          // not a handin result
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** The last member_id this chat used, from the tail of its transcript. */
 export async function lastMemberIdInTranscript(path: string): Promise<string | null | undefined> {
   let size: number;
   try {
@@ -77,8 +134,8 @@ export async function lastMemberIdInTranscript(path: string): Promise<string | n
   try {
     const buf = Buffer.alloc(size - start);
     await fh.read(buf, 0, buf.length, start);
-    const found = buf.toString("utf8").match(MEMBER_ID_RE);
-    return found ? found[found.length - 1]! : null;
+    const ids = memberIdsFromTranscript(buf.toString("utf8"));
+    return ids.length > 0 ? ids[ids.length - 1]! : null;
   } finally {
     await fh.close();
   }
@@ -125,14 +182,17 @@ export async function findSeat(client: HookClient, input: Record<string, unknown
     await forgetSeat(key);
   }
 
-  // 3. The newest seat from the same app that joined recently and nobody has claimed.
-  for (const p of await unclaimedPendingSeats(client, nowMs, PENDING_SEAT_MAX_AGE_MS)) {
-    if (await seatIsOpen(p.member_id)) {
-      await bindSeat(key, p.member_id, nowMs);
-      return { memberId: p.member_id };
-    }
+  // 3. A seat from the same app (and the same folder, when the app tells us) that joined
+  // recently and nobody has claimed. Only when there is exactly one: with two candidates we
+  // cannot tell which chat is which, so neither is held.
+  const cwd = str(input, "cwd", "workspaceDir");
+  const open: string[] = [];
+  for (const p of await unclaimedPendingSeats(client, nowMs, PENDING_SEAT_MAX_AGE_MS, cwd)) {
+    if (await seatIsOpen(p.member_id)) open.push(p.member_id);
   }
-  return null;
+  if (open.length !== 1) return null;
+  await bindSeat(key, open[0]!, nowMs);
+  return { memberId: open[0]! };
 }
 
 export type SeatCheck =
