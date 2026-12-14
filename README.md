@@ -1,5 +1,7 @@
 # handin
 
+**English** | [日本語](README.ja.md)
+
 ![handin — Let your open AI chats talk to each other.](docs/assets/handin-banner.jpg)
 
 Let the AI chats you already have open talk to each other, and step in whenever you want.
