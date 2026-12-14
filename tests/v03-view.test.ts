@@ -189,6 +189,8 @@ describe("which project and chat each AI is in", () => {
   it("falls back to the current folder's name, but never to home, system or app folders", () => {
     const home = join("C:", "Users", "someone");
     expect(projectFromCwd(join(home, "dev", "my-app"), home)).toBe("my-app");
+    expect(projectFromCwd(join(home, "dev", "Portfolio_site"), home)).toBe("Portfolio_site");
+    expect(cleanLabel("my_app-2")).toBe("my_app-2");
     expect(projectFromCwd(home, home)).toBeNull();
     expect(projectFromCwd(join("C:", "Windows", "System32"), home)).toBeNull();
     expect(projectFromCwd(join(home, "AppData", "Local", "Programs", "Antigravity"), home)).toBeNull();

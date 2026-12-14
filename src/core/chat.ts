@@ -83,7 +83,7 @@ export function cleanLabel(raw: string | null | undefined, max = 60): string | n
   const s = raw
     .normalize("NFKC")
     .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, "")
-    .replace(/[()\[\]*_`#<>|~\\]/g, "")
+    .replace(/[()\[\]*`#<>|~\\]/g, "")
     .replace(/\s+/g, " ")
     .trim();
   if (!s) return null;
