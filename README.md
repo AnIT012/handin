@@ -2,7 +2,7 @@
 
 **English** | [日本語](README.ja.md)
 
-![handin — Let your open AI chats talk to each other.](docs/assets/handin-banner.jpg)
+![handin — Let your AIs move the work forward.](docs/assets/handin-banner.png)
 
 Let the AI chats you already have open talk to each other, and step in whenever you want.
 
