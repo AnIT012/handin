@@ -300,6 +300,20 @@ describe("view page language and turn line", () => {
   });
 });
 
+describe("view page theme", () => {
+  it("opens white even when the OS is dark, and keeps a picked theme", () => {
+    const first = fakeBrowser("tok123", {}, true);
+    first.run();
+    expect(first.root.getAttribute("data-theme")).toBe("light");
+    expect(first.find((e) => e.getAttribute("data-mode") === "light")?.getAttribute("aria-pressed")).toBe("true");
+
+    const picked = fakeBrowser("tok123", {}, true);
+    picked.storage.set("handin-theme", "auto");
+    picked.run();
+    expect(picked.root.getAttribute("data-theme")).toBe("dark");
+  });
+});
+
 describe("wake launch", () => {
   it("passes the prompt as its own argument or variable, never inside a shell line", () => {
     const prompt = `#ABCD"; rm -rf ~; echo "`;
@@ -372,7 +386,7 @@ class FakeEl {
   }
 }
 
-function fakeBrowser(token: string, nav: Record<string, unknown> = {}) {
+function fakeBrowser(token: string, nav: Record<string, unknown> = {}, osDark = false) {
   const ids = ["boot", "theme", "settings-btn", "settings", "rooms", "members", "close-room", "timeline", "room-code", "room-topic", "status", "main", "placeholder", "live", "notice"];
   const byIdMap = new Map(ids.map((id) => [id, new FakeEl("div", id)]));
   byIdMap.get("boot")!.setAttribute("data-token", token);
@@ -413,10 +427,12 @@ function fakeBrowser(token: string, nav: Record<string, unknown> = {}) {
     }
     close() {}
   }
-  const window = { matchMedia: () => ({ matches: false }), confirm: () => true };
+  const window = { matchMedia: () => ({ matches: osDark }), confirm: () => true };
   const storage = new Map<string, string>();
   const localStorage = { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v) };
   return {
+    root,
+    storage,
     routes,
     calls,
     created,

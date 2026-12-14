@@ -623,8 +623,9 @@ export const VIEW_SCRIPT = `
       if (key && T[key]) b.textContent = T[key];
     }
   }
-  var savedMode = "auto";
-  try { savedMode = localStorage.getItem("handin-theme") || "auto"; } catch (e) {}
+  // White by default, even when the OS is dark. Dark or Auto only when picked.
+  var savedMode = "light";
+  try { savedMode = localStorage.getItem("handin-theme") || "light"; } catch (e) {}
   applyTheme(savedMode);
   on("theme", "click", function (ev) {
     var mode = ev.target && ev.target.getAttribute && ev.target.getAttribute("data-mode");
