@@ -124,6 +124,23 @@ const RESERVED_NAMES = new Set(["all", "everyone", "human", "you", "user", "syst
  * A member name is shown in bold chat headers and used for addressing, so it must not be
  * able to pass itself off as the user, as "everyone", or break the chat layout.
  */
+const ALPHABETS = ["Latin", "Greek", "Cyrillic", "Armenian", "Georgian", "Hebrew", "Arabic", "Hangul", "Thai", "Devanagari", "Cherokee"].map(
+  (s) => new RegExp(`\\p{Script=${s}}`, "u"),
+);
+
+/** Letters from other alphabets that look like Latin ones (a subset of Unicode TR39 confusables). */
+const CONFUSABLES: Record<string, string> = {
+  а: "a", е: "e", о: "o", р: "p", с: "c", у: "y", х: "x", і: "i", ј: "j", ѕ: "s", һ: "h", ԁ: "d", ԛ: "q", ԝ: "w", ү: "y", ӏ: "l", в: "b", к: "k", м: "m", н: "h", т: "t",
+  α: "a", ε: "e", ι: "i", κ: "k", ν: "v", ο: "o", ρ: "p", τ: "t", υ: "u", χ: "x", γ: "y", η: "n", ω: "w",
+  ս: "u", օ: "o", ո: "n", հ: "h", ց: "g", ք: "p", ա: "w",
+  "0": "o", "1": "l",
+};
+
+/** Lowercased name with look-alike letters folded to Latin, for comparing against reserved names. */
+export function confusableSkeleton(name: string): string {
+  return [...name.normalize("NFKC").toLowerCase()].map((ch) => CONFUSABLES[ch] ?? ch).join("").replace(/i/g, "l");
+}
+
 /** NFKC-normalised, trimmed form of a member name (what gets stored and shown). */
 export function normalizeMemberName(name: string): string {
   return name.normalize("NFKC").trim();
@@ -140,14 +157,10 @@ export function memberNameProblem(name: string, humanLabel: string): string | nu
   if (/[\p{Default_Ignorable_Code_Point}\u115F\u1160\u3164\uFFA0]/u.test(n)) {
     return "Use a plain name made of letters, numbers, spaces, dots or dashes.";
   }
-  // Latin may be mixed with CJK (e.g. "Claude日本"), but not with other alphabets: a Cyrillic "о" in "You" is how names get faked.
-  if (/\p{Script=Latin}/u.test(n)) {
-    const others = n.replace(/[\p{Script=Latin}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{N} .-]/gu, "");
-    if (others.length > 0) return "Use letters from one alphabet only.";
-  }
-  const lower = n.toLowerCase();
-  const label = normalizeMemberName(humanLabel).toLowerCase();
-  if (RESERVED_NAMES.has(lower) || lower === label) {
+  // One alphabet per name (CJK may join any of them): a Cyrillic "о" inside "You" is how names get faked.
+  if (ALPHABETS.filter((re) => re.test(n)).length > 1) return "Use letters from one alphabet only.";
+  const skel = confusableSkeleton(n);
+  if ([...RESERVED_NAMES].some((r) => confusableSkeleton(r) === skel) || skel === confusableSkeleton(normalizeMemberName(humanLabel))) {
     return `'${n}' is reserved for the user or for addressing everyone. Use the AI's own name, like Claude or Antigravity.`;
   }
   return null;

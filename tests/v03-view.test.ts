@@ -94,11 +94,12 @@ describe("handin view server", () => {
     await makeRoom();
     view = await startViewServer({ port: 0, cliPath: "unused" });
     const port = portOf(view);
-    expect((await raw(port, "/", { host: `evil.example:${port}` })).status).toBe(403);
+    expect((await raw(port, `/?t=${view.token}`, { host: `evil.example:${port}` })).status).toBe(403);
     expect(
       (await raw(port, "/api/rooms", { host: `evil.example:${port}`, headers: { "x-handin-token": view.token } })).status,
     ).toBe(403);
-    const page = await raw(port, "/");
+    expect((await raw(port, "/")).status).toBe(403);
+    const page = await raw(port, `/?t=${view.token}`);
     expect(page.status).toBe(200);
     expect(String(page.headers["content-security-policy"])).toContain("script-src 'nonce-");
   });

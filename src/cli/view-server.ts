@@ -312,9 +312,11 @@ export async function startViewServer(options: ViewServerOptions): Promise<ViewS
     }
 
     if (req.method === "GET" && url.pathname === "/") {
-      if (lan && !sameToken(url.searchParams.get("t"), token)) {
+      // The page carries the token, so the page itself needs the key: other local programs
+      // or users on this computer cannot fetch it just by knowing the port.
+      if (!sameToken(url.searchParams.get("t"), token)) {
         res.writeHead(403, { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" });
-        res.end("Open the full link printed by `handin view --lan` (it includes the access key).");
+        res.end("Open the full link printed by `handin view` (it includes the access key).");
         return;
       }
       const nonce = randomBytes(16).toString("base64");
@@ -439,7 +441,7 @@ export async function startViewServer(options: ViewServerOptions): Promise<ViewS
     }
   }
   port = (server.address() as AddressInfo).port;
-  const url = lan ? `http://<this-computer's-address>:${port}/?t=${token}` : `http://127.0.0.1:${port}/`;
+  const url = lan ? `http://<this-computer's-address>:${port}/?t=${token}` : `http://127.0.0.1:${port}/?t=${token}`;
   return {
     server,
     url,
