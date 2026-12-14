@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { open, stat } from "node:fs/promises";
 import { expectsReplyFrom, formatChatMessages, remainingAiTurns, unreadFor, type ChatMessage } from "../core/chat.js";
 import { countChatEvents, formatCode, loadChat, openGroupRoom, readCursor } from "../store/chat-store.js";
 import { HOOK_TIMEOUT_S } from "./clients.js";
@@ -247,6 +248,38 @@ function fingerprint(lines: readonly RoomLine[]): string {
     .slice(0, 16);
 }
 
+/**
+ * Did the user send this chat a message while it waits? Claude Code writes a
+ * `queue-operation` / `enqueue` line to the transcript the moment the user's message comes in.
+ * Returns the new file size to watch from next time.
+ */
+export async function userMessageQueued(path: string, fromSize: number): Promise<{ queued: boolean; size: number }> {
+  let size: number;
+  try {
+    size = (await stat(path)).size;
+  } catch {
+    return { queued: false, size: fromSize };
+  }
+  if (size <= fromSize) return { queued: false, size };
+  const fh = await open(path, "r");
+  try {
+    const buf = Buffer.alloc(Math.min(size - fromSize, 4 * 1024 * 1024));
+    await fh.read(buf, 0, buf.length, fromSize);
+    for (const line of buf.toString("utf8").split(/\r?\n/)) {
+      if (!line.includes("queue-operation")) continue;
+      try {
+        const e = JSON.parse(line) as Record<string, unknown>;
+        if (e["type"] === "queue-operation" && e["operation"] === "enqueue") return { queued: true, size };
+      } catch {
+        // a line still being written
+      }
+    }
+    return { queued: false, size };
+  } finally {
+    await fh.close();
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -289,6 +322,9 @@ export async function runHookWait(params: {
     await writeWake(seat.chatKey, record);
 
     const { roomDir } = await openGroupRoom(seat.memberId);
+    // The user writing to this chat directly ends the wait at once, so their message is not held.
+    const transcriptPath = str(input, "transcript_path", "transcriptPath");
+    let watchedSize = transcriptPath ? (await userMessageQueued(transcriptPath, Number.MAX_SAFE_INTEGER)).size : 0;
     const deadline = Date.now() + Math.max(0, params.maxWaitMs);
     const pollMs = params.pollMs ?? 1000;
     let lastCount = -1;
@@ -308,6 +344,11 @@ export async function runHookWait(params: {
           return continueOutput(client, wakeReason(check.code, check.memberId, text, left));
         }
         if (check.kind === "gone") return stop;
+      }
+      if (transcriptPath) {
+        const q = await userMessageQueued(transcriptPath, watchedSize);
+        if (q.queued) return stop;
+        watchedSize = q.size;
       }
       if (Date.now() >= deadline) return stop;
       await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())) || 1);

@@ -338,6 +338,27 @@ describe("handin hook-wait", () => {
     void claude;
   });
 
+  it("stops waiting the moment the user writes to this chat directly", async () => {
+    const { a } = await twoChats();
+    const transcript = await transcriptWith(a["member_id"]);
+    const input = JSON.stringify({ session_id: "s-queue", transcript_path: transcript });
+    const { appendFile } = await import("node:fs/promises");
+    // Other lines being written do not end the wait.
+    let started = Date.now();
+    let waiting = runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 800, pollMs: 50 });
+    await new Promise((r) => setTimeout(r, 200));
+    await appendFile(transcript, JSON.stringify({ type: "attachment", attachment: { type: "x" } }) + "\n", "utf8");
+    expect(await waiting).toBe("");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(750);
+    // The user's message coming in does, right away.
+    started = Date.now();
+    waiting = runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 5000, pollMs: 50 });
+    await new Promise((r) => setTimeout(r, 200));
+    await appendFile(transcript, JSON.stringify({ type: "queue-operation", operation: "enqueue", content: "hey" }) + "\n", "utf8");
+    expect(await waiting).toBe("");
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
   it("keeps room text inside markers nobody in the room can fake, after its own instructions", async () => {
     const { anti, a, b } = await twoChats();
     const transcript = await transcriptWith(a["member_id"]);
