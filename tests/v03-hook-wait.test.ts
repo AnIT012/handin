@@ -119,6 +119,9 @@ describe("handin hook-wait", () => {
     expect(out["decision"]).toBe("block");
     expect(out["reason"]).toContain(a["code"]);
     expect(out["reason"]).toContain(a["member_id"]);
+    // The words themselves travel with the wake-up, so they land in this chat too.
+    expect(out["reason"]).toContain("can you check?");
+    expect(out["reason"]).toContain("Antigravity");
   });
 
   it("lets a chat stop at once when it is not in any room", async () => {
@@ -199,6 +202,16 @@ describe("handin hook-wait", () => {
       pollMs: 50,
     });
     expect(out).toBe("{}");
+  });
+
+  it("still finds an Antigravity seat when the app also sends a transcript in its own layout", async () => {
+    const { claude, a, b } = await twoChats();
+    const transcript = await transcriptWith(null);
+    const input = JSON.stringify({ conversationId: "conv-5", terminationReason: "NO_TOOL_CALL", transcriptPath: transcript });
+    const waiting = runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 });
+    await new Promise((r) => setTimeout(r, 300));
+    await claude("handin_post", { member_id: a["member_id"], body: "over to you", to: ["Antigravity"] });
+    expect((JSON.parse(await waiting) as Json)["reason"]).toContain(b["member_id"]);
   });
 
   it("never holds back an Antigravity chat the user stopped", async () => {

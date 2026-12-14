@@ -1,5 +1,5 @@
 import { open, stat } from "node:fs/promises";
-import { expectsReplyFrom, remainingAiTurns, unreadFor } from "../core/chat.js";
+import { expectsReplyFrom, formatChatMessages, remainingAiTurns, unreadFor } from "../core/chat.js";
 import { countChatEvents, formatCode, loadChat, openGroupRoom, readCursor } from "../store/chat-store.js";
 import { HOOK_TIMEOUT_S } from "./clients.js";
 import { bindSeat, forgetSeat, readSeatBinding, unclaimedPendingSeats } from "../store/hook-seats.js";
@@ -163,7 +163,8 @@ export async function findSeat(client: HookClient, input: Record<string, unknown
 
   // 1. The chat's own transcript names the seat it used last (exact, when the app gives a transcript).
   const transcript = str(input, "transcript_path", "transcriptPath");
-  if (transcript) {
+  // Only Claude Code's transcript layout is known; other apps use the seat they claimed.
+  if (transcript && client === "claude-code") {
     const fromTranscript = await lastMemberIdInTranscript(transcript);
     if (fromTranscript !== undefined) {
       if (fromTranscript && (await seatIsOpen(fromTranscript))) {
@@ -196,7 +197,7 @@ export async function findSeat(client: HookClient, input: Record<string, unknown
 }
 
 export type SeatCheck =
-  | { kind: "wake"; code: string; memberId: string }
+  | { kind: "wake"; code: string; memberId: string; messages: string }
   | { kind: "gone" }
   | { kind: "quiet" };
 
@@ -213,15 +214,17 @@ export async function checkSeat(memberId: string): Promise<SeatCheck> {
     const unread = unreadFor(projection, memberId, await readCursor(roomDir, memberId));
     const aiTurnsLeft = remainingAiTurns(projection, meta.policy) > 0;
     const wanted = unread.some((m) => expectsReplyFrom(m, me) && (m.author === "human" || aiTurnsLeft));
-    return wanted ? { kind: "wake", code: formatCode(meta.short_code), memberId } : { kind: "quiet" };
+    const code = formatCode(meta.short_code);
+    return wanted ? { kind: "wake", code, memberId, messages: formatChatMessages(unread, code) } : { kind: "quiet" };
   } catch {
     return { kind: "gone" };
   }
 }
 
-export function wakeReason(code: string, memberId: string): string {
+export function wakeReason(code: string, memberId: string, messages = ""): string {
   return (
     `New message for you in handin room ${code}. ` +
+    (messages ? `Show the user these room messages in full, exactly as written:\n\n${messages}\n\n` : "") +
     `Call handin_read with member_id "${memberId}", paste its display for the user, and answer in the room if it is meant for you. ` +
     "Then end your turn as usual: handin keeps listening for the room while you are idle."
   );
@@ -256,7 +259,7 @@ export async function runHookWait(params: {
       if (count !== lastCount) {
         lastCount = count;
         const check = await checkSeat(seat.memberId);
-        if (check.kind === "wake") return continueOutput(client, wakeReason(check.code, check.memberId));
+        if (check.kind === "wake") return continueOutput(client, wakeReason(check.code, check.memberId, check.messages));
         if (check.kind === "gone") return stop;
       }
       if (Date.now() >= deadline) return stop;
