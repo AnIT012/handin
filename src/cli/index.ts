@@ -4,6 +4,13 @@ import { fileURLToPath } from "node:url";
 import { renderStateMarkdown } from "../core/state-md.js";
 import { runMcpStdioServer } from "../mcp/server.js";
 import {
+  appendChatEvent,
+  formatCode,
+  listRooms,
+  openGroupRoom,
+  readGroupStateMarkdown,
+} from "../store/chat-store.js";
+import {
   appendEvent,
   initRoom,
   loadRoom,
@@ -60,15 +67,14 @@ function boolFlag(parsed: ParsedArgs, key: string): boolean {
 }
 
 function printHelp(): void {
-  console.log(`handin — zero-browser, chat-native baton relay for AI coding agents
+  console.log(`handin — zero-browser, local-first group chat MCP & CLI for AI chats
 
 Usage:
   npx handin                 One-time setup: auto-wire installed AI apps (Claude, Antigravity, Cursor, Codex)
   handin init [--wire <all|none|id,id>] [--agents-md] [--dir <path>] [--dry-run]
-  handin sessions [--dir <path>] [--json]
+  handin rooms [--dir <path>] [--json]
   handin status [<#CODE|path>] [--json]
-  handin stop [<#CODE|path>] [--reason <text>]
-  handin approve <task_id> [--dir <#CODE|path>] [--note <text>]
+  handin close [<#CODE|path>] [--reason <text>]
   handin mcp [--dir <path>]
 `);
 }
@@ -128,9 +134,9 @@ async function cmdZeroSetup(parsed: ParsedArgs): Promise<void> {
     const res = await upsertAgentsMdSnippet(dir, basename(dir));
     console.log(`Updated ${res.path} with handin pair protocol.`);
   }
-  console.log("\nReady! No browser or background server needed.");
-  console.log('In your main AI chat, just say: "Work on this with Anti/Claude; roles are ..., done when ..."');
-  console.log("Then paste the 4-char #CODE into your partner AI chat.");
+  console.log("\nReady! Restart your AI apps once to load the 5 handin tools.");
+  console.log('In your main chat, say: "Start a handin room and wait for Anti/Claude."');
+  console.log("Then paste the 4-char #CODE into your other AI chat(s).");
 }
 
 async function cmdInit(parsed: ParsedArgs): Promise<void> {
@@ -157,16 +163,26 @@ async function cmdInit(parsed: ParsedArgs): Promise<void> {
   }
 }
 
-async function cmdSessions(parsed: ParsedArgs): Promise<void> {
+async function cmdRooms(parsed: ParsedArgs): Promise<void> {
   const dir = resolve(strFlag(parsed, "dir") ?? process.cwd());
-  const listed = await listSavedSessions(dir);
+  const groupRooms = await listRooms();
   if (boolFlag(parsed, "json")) {
-    console.log(JSON.stringify(listed, null, 2));
+    const legacy = await listSavedSessions(dir);
+    console.log(JSON.stringify({ group_rooms: groupRooms, legacy_sessions: legacy }, null, 2));
     return;
   }
+  if (groupRooms.length > 0) {
+    for (const r of groupRooms) {
+      const members = r.members.length > 0 ? ` [${r.members.join(", ")}]` : "";
+      const topic = r.topic ? ` — ${r.topic}` : "";
+      console.log(`${r.code}  ${r.name}${members}${topic}`);
+    }
+    return;
+  }
+  const listed = await listSavedSessions(dir);
   const all = [...listed.workspace_sessions, ...listed.other_recent_sessions];
   if (all.length === 0) {
-    console.log("No saved handin sessions yet.");
+    console.log("No saved handin rooms yet.");
     return;
   }
   for (const s of all) {
@@ -178,6 +194,19 @@ async function cmdSessions(parsed: ParsedArgs): Promise<void> {
 
 async function cmdStatus(parsed: ParsedArgs): Promise<void> {
   const query = parsed.positional[1] ?? strFlag(parsed, "dir");
+  if (query) {
+    try {
+      const opened = await openGroupRoom(query);
+      if (boolFlag(parsed, "json")) {
+        console.log(JSON.stringify(opened.meta, null, 2));
+      } else {
+        console.log(await readGroupStateMarkdown(opened.roomDir));
+      }
+      return;
+    } catch {
+      // Fall through to legacy v0.2 room format
+    }
+  }
   const roomDir = roomDirFromRoot(await resolveSessionRoomDir(query, process.cwd()));
   const nowMs = Date.now();
   const { projection } = await sweepExpiredLeases(roomDir, nowMs);
@@ -190,9 +219,29 @@ async function cmdStatus(parsed: ParsedArgs): Promise<void> {
 
 async function cmdStop(parsed: ParsedArgs): Promise<void> {
   const query = parsed.positional[1] ?? strFlag(parsed, "dir");
-  const roomDir = roomDirFromRoot(await resolveSessionRoomDir(query, process.cwd()));
-  const reason = strFlag(parsed, "reason") ?? "Stopped by user";
+  const reason = strFlag(parsed, "reason") ?? "Closed by user";
   const nowMs = Date.now();
+  if (query) {
+    try {
+      const opened = await openGroupRoom(query);
+      await appendChatEvent(
+        opened.roomDir,
+        opened.meta,
+        {
+          event_id: makeId("evt", nowMs),
+          kind: "room_closed",
+          at: nowMs,
+          member_id: null,
+          reason,
+        },
+      );
+      console.log(`Closed group room ${formatCode(opened.meta.short_code)}.`);
+      return;
+    } catch {
+      // Fall through to legacy v0.2 room format
+    }
+  }
+  const roomDir = roomDirFromRoot(await resolveSessionRoomDir(query, process.cwd()));
   const { projection } = await loadRoom(roomDir, nowMs);
   let stopped = 0;
 
@@ -277,12 +326,14 @@ async function main(): Promise<void> {
       case "init":
         await cmdInit(parsed);
         break;
+      case "rooms":
       case "sessions":
-        await cmdSessions(parsed);
+        await cmdRooms(parsed);
         break;
       case "status":
         await cmdStatus(parsed);
         break;
+      case "close":
       case "stop":
         await cmdStop(parsed);
         break;
