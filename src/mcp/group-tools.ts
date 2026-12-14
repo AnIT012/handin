@@ -124,12 +124,25 @@ const RESERVED_NAMES = new Set(["all", "everyone", "human", "you", "user", "syst
  * A member name is shown in bold chat headers and used for addressing, so it must not be
  * able to pass itself off as the user, as "everyone", or break the chat layout.
  */
+/** NFKC-normalised, trimmed form of a member name (what gets stored and shown). */
+export function normalizeMemberName(name: string): string {
+  return name.normalize("NFKC").trim();
+}
+
 export function memberNameProblem(name: string, humanLabel: string): string | null {
-  const n = name.trim();
+  const n = normalizeMemberName(name);
   if (n.length === 0 || n.length > 40) return "Use a name of 1 to 40 characters, like Claude or Antigravity.";
-  if (/[\r\n\t*_`#<>\[\]|~\\]/.test(n)) return "Use a plain name without line breaks or symbols like * _ ` # < > [ ] | ~.";
+  // Letters, digits, spaces, dot, underscore-free dash only: no control, bidi, Markdown or zero-width characters.
+  if (!/^[\p{L}\p{N}](?:[\p{L}\p{N} .-]*[\p{L}\p{N}])?$/u.test(n) || /\s{2,}/.test(n)) {
+    return "Use a plain name made of letters, numbers, spaces, dots or dashes.";
+  }
+  // Mixing Latin with look-alike scripts (e.g. a Cyrillic "о" in "You") is how names get faked.
+  if (/\p{Script=Latin}/u.test(n) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(n)) {
+    return "Use letters from one alphabet only.";
+  }
   const lower = n.toLowerCase();
-  if (RESERVED_NAMES.has(lower) || lower === humanLabel.trim().toLowerCase()) {
+  const label = normalizeMemberName(humanLabel).toLowerCase();
+  if (RESERVED_NAMES.has(lower) || lower === label) {
     return `'${n}' is reserved for the user or for addressing everyone. Use the AI's own name, like Claude or Antigravity.`;
   }
   return null;
@@ -415,7 +428,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
         let member: ChatMember | undefined = args.chat_ref ? findActiveMemberByChatRef(projection, args.chat_ref) : undefined;
         let status = "resumed";
         if (!member) {
-          const sameName = findActiveMemberByName(projection, args.name);
+          const sameName = findActiveMemberByName(projection, normalizeMemberName(args.name));
           if (sameName) {
             const idleFor = nowMs - (await lastActivity(roomDir, projection, sameName));
             if (idleFor < memberIdleMs()) {
@@ -448,8 +461,8 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
               event_id: makeId("evt", nowMs),
               at: nowMs,
               member_id: memberId,
-              name: args.name.trim(),
-              client: args.client?.trim() || args.name.trim().toLowerCase(),
+              name: normalizeMemberName(args.name),
+              client: args.client?.trim() || normalizeMemberName(args.name).toLowerCase(),
               chat_ref: args.chat_ref?.trim() || null,
             });
             member = projection.members[memberId]!;

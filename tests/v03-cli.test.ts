@@ -175,6 +175,13 @@ describe("handin watch", () => {
     expect(p3.notices.map((n) => n.title)).toEqual(["#ABCD: room closed"]);
   });
 
+  it("strips terminal escape and bidi characters from what it prints", () => {
+    const evil = projectChat([...base, post(1, "mb_ABCD_1", "\u001b]0;pwned\u0007\u001b[2Jhello\u202e")]);
+    const plan = planWatchNotifications({ code: "#ABCD", projection: evil, policy: DEFAULT_CHAT_POLICY, prevSeq: 0, prevPaused: false, wasClosed: false });
+    expect(plan.notices[0]!.body).toBe("]0;pwned[2Jhello");
+    expect(plan.notices[0]!.body).not.toMatch(/[\u0000-\u001f\u202e]/);
+  });
+
   it("builds a native notification per OS and keeps message text out of the command itself", () => {
     const evil = { title: "#ABCD: Claude → everyone", body: `"; rm -rf ~; echo "' $(whoami) \`id\`` };
     for (const platform of ["win32", "darwin"] as const) {
@@ -195,6 +202,12 @@ describe("member names cannot pose as the user", () => {
   it("rejects reserved names, the human label and layout-breaking characters", () => {
     expect(memberNameProblem("Claude", "You")).toBeNull();
     expect(memberNameProblem("Claude-2", "You")).toBeNull();
+    expect(memberNameProblem("Claude Code", "You")).toBeNull();
+    expect(memberNameProblem("アンチ", "You")).toBeNull();
+    // Look-alikes: fullwidth letters, a Cyrillic "о", zero-width and bidi characters.
+    for (const fake of ["Ｙｏｕ", "Y\u043eu", "Yo\u200bu", "\u202eYou", "Claude\u0007"]) {
+      expect(memberNameProblem(fake, "You"), JSON.stringify(fake)).not.toBeNull();
+    }
     for (const bad of ["You", "you", "all", "Everyone", "human", "Sho", "**You**", "Claude\nYou → everyone", "", "x".repeat(41)]) {
       expect(memberNameProblem(bad, bad === "Sho" ? "Sho" : "You"), bad).not.toBeNull();
     }

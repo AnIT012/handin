@@ -67,8 +67,13 @@ export interface WatchNotice {
   body: string;
 }
 
+/** Removes control, bidi and zero-width characters so room text cannot drive the terminal or fake a notification. */
+export function stripControlChars(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, "");
+}
+
 function firstLine(text: string, max = 120): string {
-  const line = text.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim() ?? "";
+  const line = stripControlChars(text.split(/\r?\n/).find((l) => l.trim().length > 0) ?? "").trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
@@ -92,7 +97,7 @@ export function planWatchNotifications(params: {
   const { code, projection } = params;
   const fresh = projection.messages.filter((m) => m.seq > params.prevSeq);
   const notices: WatchNotice[] = fresh.map((m) => ({
-    title: `${code}: ${m.from} → ${recipients(m)}`,
+    title: stripControlChars(`${code}: ${m.from} → ${recipients(m)}`),
     body: firstLine(m.body) || "(attachment)",
   }));
   const closed = projection.closed !== null;
