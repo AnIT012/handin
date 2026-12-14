@@ -8,6 +8,7 @@ Read `docs/DESIGN.md` before changing architecture, protocol schemas, or state t
 - `[Decided]` 2026-12-15 Pure zero-browser, chat-native `5`-tool `MCP` + `CLI` architecture: `4`-char `#CODE` pairing, dual-chat live status lines (`"<Partner>: 「...」ときました"`), `mode="relay"` (hands-free until `done=true` or `max_hops`) + `mode="handoff"` (1-way token-quota saver) + `mode="web_card"`, persistent multi-session memory (`handin_sessions` + `new_session=true`), and built-in Secret Guard.
 - `[Rejected]` 2026-12-15 Browser Web UI / 3rd chat input window (dogfooding proved it duplicated open AI chats and confused onboarding), hosted relay servers, unbounded swarms, single `state.json` blob storage, and embedded LLMs.
 - `[Done]` 2026-12-15 v0.2 zero-browser implementation complete (`3` runtime deps, `5` MCP tools = `5,255` chars / `~1,314` tokens, `7` test suites `17/17` passing in `2.2s`, `27` source files scanned with `0` personal leaks).
+- `[Done]` 2026-12-15 v0.3 group chat toolset (`handin_join` / `handin_read` / `handin_post` / `handin_rooms` / `handin_leave`) is the default; v0.2 baton tools remain behind `HANDIN_TOOLSET=legacy`. See `docs/DESIGN.md` §3.1. `8` suites, `29/29` tests.
 - `[Pending]` Live dogfooding of `v0.2` 2-chat relay & quota handoff, followed by GitHub / `npm` release upon explicit human approval.
 
 ## Rules for Contributors & AI Agents

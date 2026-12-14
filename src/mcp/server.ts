@@ -34,10 +34,24 @@ import {
   listSavedSessions,
   resolveSessionRoomDir,
 } from "../store/room-registry.js";
+import { GROUP_SERVER_INSTRUCTIONS, registerGroupChatTools } from "./group-tools.js";
+
+export type HandinToolset = "group" | "legacy";
 
 export interface CreateMcpServerOptions {
   defaultRoomDir?: string;
   directInvoker?: DirectInvoker | null;
+  /**
+   * "group" (default, v0.3): handin_join / handin_read / handin_post / handin_rooms / handin_leave.
+   * "legacy" (v0.2 baton relay): handin_sessions / handin_start / handin_pickup / handin_reply / handin_stop.
+   * Can also be set with HANDIN_TOOLSET=legacy.
+   */
+  toolset?: HandinToolset;
+}
+
+function resolveToolset(options: CreateMcpServerOptions): HandinToolset {
+  if (options.toolset) return options.toolset;
+  return process.env["HANDIN_TOOLSET"]?.trim().toLowerCase() === "legacy" ? "legacy" : "group";
 }
 
 const DEFAULT_TOKEN_BUDGET = 120_000;
@@ -146,6 +160,20 @@ async function hasInitializedRoom(dir: string): Promise<boolean> {
  */
 export function createHandinMcpServer(options: CreateMcpServerOptions = {}): McpServer {
   const defaultDir = options.defaultRoomDir ?? process.cwd();
+  const toolset = resolveToolset(options);
+
+  if (toolset === "group") {
+    const groupServer = new McpServer(
+      { name: "handin", version: "0.3.0" },
+      {
+        capabilities: { experimental: { "claude/channel": {} } },
+        instructions: GROUP_SERVER_INSTRUCTIONS,
+      },
+    );
+    registerGroupChatTools(groupServer, { defaultDir });
+    return groupServer;
+  }
+
   const instanceChatId = `chat_${makeId("evt").slice(4)}`;
   const invoker: DirectInvoker | null =
     options.directInvoker !== undefined

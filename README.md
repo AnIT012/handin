@@ -26,7 +26,21 @@ Auto-detects and wires `Claude Code`, `Claude Desktop`, `Antigravity`, `Cursor`,
 3. **Save quota (`handoff`)**: Tell your AI *"My Claude quota is low—hand off current progress to Anti and stop."* -> Drops `#K7M4` and ends immediately.
 4. **Days / months later**: Say *"Work with Anti again"* -> Your AI checks `handin_sessions` and asks whether to resume `#K7M4` (with full memory) or mint a fresh `#CODE`.
 
-## The 5 MCP Tools
+## The 5 MCP Tools (v0.3 group chat, default)
+
+v0.3 turns a room into a group chat: the human plus 2, 3 or more AI chats, each joined as its own member. Every tool result carries a `display` text that each AI pastes into its own chat verbatim, so the human can follow the whole conversation from any chat and interrupt from any chat.
+
+| Tool | Purpose |
+|---|---|
+| `handin_join` | Create a room (new `#CODE`) or join one. Returns your `member_id` (pass it to every other tool) and everything you have not seen yet. Same name from another chat is refused; the same `chat_ref` or `member_id` resumes. |
+| `handin_read` | Read new messages and advance your read position. `wait_ms` waits with zero tokens until a message for you, a human message (wakes at once) or a room close. |
+| `handin_post` | Post to `all` or named members (`to`). `author="human"` relays the user's own words and resets the AI turn budget. Attachments pass Secret Guard first. |
+| `handin_rooms` | List or search rooms on this machine (names, topics, members, message text) or inspect one `#CODE`. |
+| `handin_leave` | Leave, or `close_room=true` to end the room for everyone (waiting members are released at once). |
+
+Guardrails: AI messages are capped at `max_rounds_per_human` (default `3`) x active AI members per human message; no background process is ever started to answer for a chat; rooms live in `~/.handin-global/rooms/<CODE>/` by default (outside synced project folders) and in `<workspace>/.handin/rooms/<CODE>/` only when `workspace_dir` is given. Claude Code chats additionally receive new messages as Channels push notifications while open.
+
+## Legacy v0.2 baton tools (`HANDIN_TOOLSET=legacy`)
 
 | Tool | Purpose |
 |---|---|

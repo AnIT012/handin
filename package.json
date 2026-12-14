@@ -1,6 +1,6 @@
 {
   "name": "handin",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-browser, local-first baton-relay MCP & CLI for pairing AI chats (Claude, Antigravity, Codex, Cursor) with a 4-char code and persistent session memory.",
   "license": "MIT",
   "type": "module",

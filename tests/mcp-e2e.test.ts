@@ -23,6 +23,7 @@ async function connectMcpAgent(workspaceDir: string, name: string, handinHome: s
     env: {
       ...(process.env as Record<string, string>),
       HANDIN_HOME: handinHome,
+      HANDIN_TOOLSET: "legacy",
     },
     stderr: "pipe",
   });
