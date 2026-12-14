@@ -301,3 +301,20 @@ export function unshownRoomLines(events: readonly TranscriptEvent[], delivered: 
   }
   return missing.sort((a, b) => (a.code === b.code ? a.seq - b.seq : a.code.localeCompare(b.code)));
 }
+
+/**
+ * True when the transcript clearly shows a new user turn during which this chat did not touch
+ * handin at all (so we should not hold the chat waiting on an old open room).
+ */
+export function isUnrelatedUserTurn(events: readonly TranscriptEvent[]): boolean {
+  let lastUser = -1;
+  events.forEach((e, i) => {
+    if (e.k === "user") lastUser = i;
+  });
+  if (lastUser === -1) return false;
+  for (let i = lastUser + 1; i < events.length; i++) {
+    const e = events[i]!;
+    if (e.k === "call" && (isHandin(e.name) || handinCli(e.input) !== null)) return false;
+  }
+  return true;
+}

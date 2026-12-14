@@ -4,6 +4,7 @@ import { expectsReplyFrom, formatChatMessages, remainingAiTurns, unreadFor, type
 import { countChatEvents, formatCode, loadChat, openGroupRoom, readCursor } from "../store/chat-store.js";
 import { HOOK_TIMEOUT_S } from "./clients.js";
 import {
+  isUnrelatedUserTurn,
   memberIdsFromEvents,
   readTranscriptTail,
   transcriptEvents,
@@ -324,6 +325,10 @@ export async function runHookWait(params: {
       }
     }
     await writeWake(seat.chatKey, record);
+
+    // Only hold the Stop hook when this turn actually interacted with handin (or was woken for it).
+    // That way, normal unrelated work in the same chat never blocks waiting on an old open room.
+    if (events && delivered.length === 0 && isUnrelatedUserTurn(events)) return stop;
 
     const { roomDir } = await openGroupRoom(seat.memberId);
     // The user writing to this chat directly ends the wait at once, so their message is not held.
