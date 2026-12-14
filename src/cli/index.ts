@@ -251,6 +251,7 @@ async function wireDetectedClients(
         ? ` (backup saved)`
         : "";
     log(`Wired ${c.label} -> ${res.configPath}${suffix}`);
+    for (const p of res.alsoWritten) log(`  + also ${p}`);
     wired.push(c.label);
     // Apps with a Stop hook wait for the room after each turn instead of polling.
     if ((HOOK_CLIENTS as readonly string[]).includes(c.id) && process.env["HANDIN_NO_HOOK"] !== "1") {

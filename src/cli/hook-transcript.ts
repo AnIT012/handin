@@ -74,6 +74,22 @@ function handinArgs(input: Record<string, unknown>): Record<string, unknown> {
   return parseObj(input["Arguments"]) ?? parseObj(input["arguments"]) ?? input;
 }
 
+/**
+ * A handin CLI command the chat ran itself (`handin post --member mb_…`), for apps that reach
+ * handin through their shell. Only the `--member` argument of a command that runs handin.
+ */
+const CLI_RE = /(?:^|[\s"'\/\\])handin(?:[\/\\]dist[\/\\]cli[\/\\]index)?(?:\.js)?["']?\s+(join|read|post|leave)\b[^\n]*?--member[=\s]+["']?(mb_[0-9A-Z]{4}_[0-9A-Z]{20,32})\b/;
+
+function handinCli(input: Record<string, unknown>): { tool: string; memberId: string } | null {
+  for (const key of ["CommandLine", "command", "cmd"]) {
+    const v = input[key];
+    if (typeof v !== "string") continue;
+    const m = CLI_RE.exec(v);
+    if (m) return { tool: `handin_${m[1]}`, memberId: m[2]! };
+  }
+  return null;
+}
+
 function blockText(c: unknown): string {
   if (typeof c === "string") return c;
   if (Array.isArray(c)) return c.map((p) => (typeof obj(p)?.["text"] === "string" ? (obj(p)!["text"] as string) : "")).join("");
@@ -138,8 +154,11 @@ function antigravityEvents(lines: Array<Record<string, unknown>>): TranscriptEve
         if (typeof c["name"] !== "string") continue;
         const input = parseObj(c["args"]) ?? {};
         const tool = handinToolOf(c["name"], input);
+        const cli = tool ? null : handinCli(input);
+        // A CLI run's output is plain text, not a handin result: it is not read as one.
         lastCalls.push(tool ?? c["name"]);
-        out.push({ k: "call", name: tool ?? c["name"], input: tool ? handinArgs(input) : input, id: null });
+        if (cli) out.push({ k: "call", name: cli.tool, input: { member_id: cli.memberId, via_cli: true }, id: null });
+        else out.push({ k: "call", name: tool ?? c["name"], input: tool ? handinArgs(input) : input, id: null });
       }
     } else if (type === "GENERIC") {
       // Returns follow their calls in order; with several calls in one step we cannot tell which.

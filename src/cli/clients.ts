@@ -14,6 +14,8 @@ export interface DetectedClient {
   label: string;
   format: "json" | "toml";
   configPath: string;
+  /** Older config files of the same app that it may still read; written too when present. */
+  alsoConfigPaths: string[];
   installed: boolean;
   alreadyWired: boolean;
 }
@@ -64,11 +66,25 @@ async function claudeDesktopConfigPath(home: string): Promise<string> {
   return join(home, ".config", "Claude", "claude_desktop_config.json");
 }
 
+/**
+ * Antigravity 2.0 reads its global MCP servers from ~/.gemini/config/mcp_config.json (next to
+ * hooks.json); older versions read ~/.gemini/antigravity/mcp_config.json.
+ */
+async function antigravityConfigPaths(home: string): Promise<{ configPath: string; alsoConfigPaths: string[] }> {
+  const current = join(home, ".gemini", "config", "mcp_config.json");
+  const legacy = join(home, ".gemini", "antigravity", "mcp_config.json");
+  if (await exists(join(home, ".gemini", "config"))) {
+    return { configPath: current, alsoConfigPaths: (await exists(legacy)) ? [legacy] : [] };
+  }
+  return { configPath: legacy, alsoConfigPaths: [] };
+}
+
 async function getClientSpecs(home: string): Promise<Array<{
   id: SupportedClientId;
   label: string;
   format: "json" | "toml";
   configPath: string;
+  alsoConfigPaths?: string[];
 }>> {
   return [
     {
@@ -87,7 +103,7 @@ async function getClientSpecs(home: string): Promise<Array<{
       id: "antigravity",
       label: "Antigravity",
       format: "json",
-      configPath: join(home, ".gemini", "antigravity", "mcp_config.json"),
+      ...(await antigravityConfigPaths(home)),
     },
     {
       id: "cursor",
@@ -122,7 +138,7 @@ export async function detectClients(home: string = homedir()): Promise<DetectedC
         alreadyWired = false;
       }
     }
-    results.push({ ...spec, installed, alreadyWired });
+    results.push({ ...spec, alsoConfigPaths: spec.alsoConfigPaths ?? [], installed, alreadyWired });
   }
   return results;
 }
@@ -174,6 +190,8 @@ export interface WireResult {
   configPath: string;
   backupPath: string | null;
   changed: boolean;
+  /** Older config files of the same app that were written too. */
+  alsoWritten: string[];
 }
 
 /**
@@ -185,6 +203,23 @@ export async function wireClientConfig(
   wire: WireSpec,
   options: { dryRun?: boolean; nowMs?: number } = {},
 ): Promise<WireResult> {
+  const main = await wireOneConfig(client, client.configPath, wire, options);
+  const alsoWritten: string[] = [];
+  for (const p of client.alsoConfigPaths ?? []) {
+    if (!(await exists(p))) continue;
+    await wireOneConfig(client, p, wire, options);
+    alsoWritten.push(p);
+  }
+  return { ...main, alsoWritten };
+}
+
+async function wireOneConfig(
+  client: DetectedClient,
+  configPath: string,
+  wire: WireSpec,
+  options: { dryRun?: boolean; nowMs?: number },
+): Promise<Omit<WireResult, "alsoWritten">> {
+  client = { ...client, configPath };
   const nowMs = options.nowMs ?? Date.now();
   const existed = await exists(client.configPath);
   let nextContent: string;

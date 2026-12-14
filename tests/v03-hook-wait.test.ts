@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHandinMcpServer } from "../src/index.js";
 import { continueOutput, memberIdsFromTranscript, runHookWait, stopOutput } from "../src/cli/hook-wait.js";
 import { transcriptEvents, unshownRoomLines } from "../src/cli/hook-transcript.js";
-import { hookCommand, upsertAntigravityStopHook, upsertClaudeStopHook, wireStopHook } from "../src/cli/clients.js";
+import { detectClients, hookCommand, upsertAntigravityStopHook, upsertClaudeStopHook, wireClientConfig, wireStopHook } from "../src/cli/clients.js";
+import { mkdir } from "node:fs/promises";
 
 const tempDirs: string[] = [];
 const prevHome = process.env["HANDIN_HOME"];
@@ -127,6 +128,14 @@ describe("reading the two transcript layouts", () => {
     ].join("\n");
     // mcp_handin_handin_read is not a handin tool name we know, so B is never taken.
     expect(memberIdsFromTranscript(text, "antigravity")).toEqual([A, A]);
+  });
+
+  it("reads the seat from a handin command Antigravity ran in its shell, and nothing else there", () => {
+    const run = (cmd: string) => line({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command", args: { CommandLine: cmd, Cwd: "x" } }] });
+    expect(memberIdsFromTranscript(run(`node "C:/tools/handin/dist/cli/index.js" post --member ${A} --body "hi"`), "antigravity")).toEqual([A]);
+    expect(memberIdsFromTranscript(run(`npx handin read --member=${A} --wait 1000`), "antigravity")).toEqual([A]);
+    expect(memberIdsFromTranscript(run(`echo "please use --member ${B}"`), "antigravity")).toEqual([]);
+    expect(memberIdsFromTranscript(run(`git commit -m "handin notes: --member ${B}"`), "antigravity")).toEqual([]);
   });
 });
 
@@ -386,6 +395,32 @@ describe("handin hook-wait", () => {
     } finally {
       delete process.env["HANDIN_HOOK"];
     }
+  });
+});
+
+describe("where Antigravity reads its MCP servers", () => {
+  it("writes Antigravity 2.0's file next to hooks.json, and the older file too when it is there", async () => {
+    const h = await tempDir("handin-agy-home-");
+    await mkdir(join(h, ".gemini", "config"), { recursive: true });
+    await mkdir(join(h, ".gemini", "antigravity"), { recursive: true });
+    await writeFile(join(h, ".gemini", "config", "mcp_config.json"), "", "utf8");
+    await writeFile(join(h, ".gemini", "antigravity", "mcp_config.json"), JSON.stringify({ mcpServers: { other: { command: "x" } } }), "utf8");
+    const agy = (await detectClients(h)).find((c) => c.id === "antigravity")!;
+    expect(agy.configPath).toBe(join(h, ".gemini", "config", "mcp_config.json"));
+    const res = await wireClientConfig(agy, { command: "node", args: ["cli.js", "mcp"] });
+    expect(res.alsoWritten).toEqual([join(h, ".gemini", "antigravity", "mcp_config.json")]);
+    const current = JSON.parse(await readFile(join(h, ".gemini", "config", "mcp_config.json"), "utf8")) as Json;
+    const legacy = JSON.parse(await readFile(join(h, ".gemini", "antigravity", "mcp_config.json"), "utf8")) as Json;
+    expect(current["mcpServers"]["handin"]["args"]).toEqual(["cli.js", "mcp"]);
+    expect(Object.keys(legacy["mcpServers"]).sort()).toEqual(["handin", "other"]);
+  });
+
+  it("keeps using the older file when Antigravity 2.0's folder is not there", async () => {
+    const h = await tempDir("handin-agy-old-");
+    await mkdir(join(h, ".gemini", "antigravity"), { recursive: true });
+    const agy = (await detectClients(h)).find((c) => c.id === "antigravity")!;
+    expect(agy.configPath).toBe(join(h, ".gemini", "antigravity", "mcp_config.json"));
+    expect(agy.alsoConfigPaths).toEqual([]);
   });
 });
 
