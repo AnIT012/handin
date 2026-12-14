@@ -12,8 +12,25 @@ export function buildAgentsMdSnippet(roomName: string): string {
     "- When asked to work with another AI again without a `#CODE`, call `handin_rooms` first and ask whether to resume a saved `#CODE` room (with preserved memory) or open a new room.",
     "- Call `handin_join` to create or join a room, keep the returned `member_id`, and pass `member_id` on every `handin_read`, `handin_post`, and `handin_leave` call.",
     "- Always paste the returned `display` text verbatim (unshortened) into your chat so the user can follow the full conversation in every window. Relay user messages meant for the room with `handin_post(author=\"human\")`. Never attach `.env` or secret keys.",
+    "- Talk to the user in plain words: only the room code (like `#K7M4`), who is in the room and what was said. Never show member ids, tool names or JSON to the user.",
     END_MARKER,
   ].join("\n");
+}
+
+/** The whole first-run experience: three lines, no paths, no jargon. */
+export function firstRunGuide(wiredLabels: readonly string[]): string[] {
+  if (wiredLabels.length === 0) {
+    return [
+      "No supported AI app was found on this computer (Claude, Antigravity, Cursor, Codex).",
+      "Install one of them, then run `npx handin` again.",
+      "Details: `npx handin --verbose`",
+    ];
+  }
+  return [
+    `1. Connected: ${wiredLabels.join(", ")}. Restart those apps once.`,
+    '2. In one AI chat, say: "Open a handin room for this."  It replies with a code like #K7M4.',
+    "3. Paste that code into your other AI chat. Now they can talk, and you can step in from either chat.",
+  ];
 }
 
 async function fileExists(p: string): Promise<boolean> {

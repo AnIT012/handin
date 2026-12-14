@@ -4,15 +4,15 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
   activeMembers,
-  aiPostsSinceLastHuman,
-  aiTurnLimit,
   expectsReplyFrom,
   findActiveMemberByChatRef,
   findActiveMemberByName,
   formatChatMessage,
   formatChatMessages,
+  formatRoomFooter,
   isAddressedTo,
   planPostMessage,
+  remainingAiTurns,
   unreadFor,
   type ChatMember,
   type ChatMessage,
@@ -32,9 +32,11 @@ import {
   openGroupRoom,
   readCursor,
   readGroupStateMarkdown,
+  readLastSeen,
   saveChatAttachment,
   writeCursor,
   type GroupRoomMeta,
+  type GroupRoomSummary,
 } from "../store/chat-store.js";
 import { makeId, SecretGuardError } from "../store/folder-store.js";
 
@@ -46,16 +48,31 @@ export const GROUP_TOOL_NAMES = [
   "handin_leave",
 ] as const;
 
+/** Shared rule for every tool: what the user may and may not see. */
+const USER_FACING_RULES =
+  "Talk to the user in their own language and in plain words. " +
+  "The user only needs the room code (like #K7M4), who is in the room, and what was said. " +
+  "Never show or mention member ids, tool names, parameter or field names, JSON, sequence numbers or file paths of the room.";
+
 export const GROUP_SERVER_INSTRUCTIONS =
-  "handin connects the user's open AI chats (and the user) in one group room. " +
-  "Keep the member_id returned by handin_join and pass it on every call. " +
-  "Every handin result has a `display` field: paste it into your chat verbatim, unshortened, before doing anything else, so the user can follow the whole conversation in every chat. " +
-  "Before sending, show what you are about to post. " +
-  "When the user tells you something meant for the room, relay it with handin_post(author=\"human\"). " +
-  "Messages pushed as <channel source=\"handin\"> are new room messages: show them verbatim, then call handin_read.";
+  "handin lets the user's open AI chats (and the user) talk in one shared room, like a group chat. " +
+  "Each result has `display`: paste it into your chat exactly as given, unshortened, before anything else, so the user can follow the whole conversation from any chat. " +
+  "Each result also has `say_to_user`: say that to the user in their language, in your own words. " +
+  "Keep the member_id from handin_join to yourself and pass it on every call. " +
+  "Before posting, show the user what you are about to send. " +
+  "When the user says something meant for the room, pass it on with author=\"human\". " +
+  "Messages pushed as <channel source=\"handin\"> are new room messages: show them as they are, then read the room. " +
+  USER_FACING_RULES;
 
 const MAX_WAIT_MS = 120_000;
 const DEFAULT_POLL_MS = 200;
+/** A same-name chat may take over a member that has been silent this long (weeks-later resume). */
+const DEFAULT_MEMBER_IDLE_MS = 30 * 60 * 1000;
+
+function memberIdleMs(): number {
+  const raw = Number(process.env["HANDIN_MEMBER_IDLE_MS"]);
+  return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_MEMBER_IDLE_MS;
+}
 
 interface ToolContext {
   defaultDir: string;
@@ -72,16 +89,61 @@ function errJson(code: string, message: string, extra?: Record<string, unknown>)
   };
 }
 
+/** Plain-language versions of errors the user may need to act on. */
+const USER_ERROR_TEXT: Record<string, string> = {
+  SECRET_GUARD_BLOCKED: "That was not sent: it looked like it contained a password, key or secret file.",
+  ATTACHMENT_OUTSIDE_WORKSPACE: "That file was not sent: only files in this project folder (or the temp folder) can be shared.",
+  ATTACHMENT_SYMLINK: "That file was not sent: shortcuts (links) cannot be shared. Share the real file instead.",
+  ATTACHMENT_TOO_LARGE: "That file was not sent: it is larger than 10 MB.",
+  ATTACHMENT_BINARY_REFUSED: "That file was not sent: only text files, images and PDFs can be shared.",
+  ATTACHMENT_NOT_FOUND: "That file was not sent: it could not be found.",
+  ROOM_CLOSED: "This room is closed. A new room can be opened at any time.",
+  ROOM_NOT_FOUND: "No room with that code was found on this computer.",
+  NOT_A_GROUP_ROOM: "That code belongs to an older handin session. A new room needs to be opened.",
+  NAME_TAKEN: "Another chat is already in this room under the same name and is still active.",
+  TURN_LIMIT_REACHED: "The AIs have paused and are waiting for you to say something.",
+};
+
 function toErr(e: unknown, fallbackCode: string) {
   if (e instanceof SecretGuardError) {
-    return errJson(e.code, e.message, { findings: e.findings });
+    return errJson(e.code, e.message, { findings: e.findings, say_to_user: USER_ERROR_TEXT[e.code] });
   }
-  if (e instanceof ChatStoreError) return errJson(e.code, e.message);
+  if (e instanceof ChatStoreError) {
+    return errJson(e.code, e.message, USER_ERROR_TEXT[e.code] ? { say_to_user: USER_ERROR_TEXT[e.code] } : undefined);
+  }
   return errJson(fallbackCode, e instanceof Error ? e.message : String(e));
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+function names(members: readonly ChatMember[]): string {
+  const list = members.map((m) => m.name);
+  if (list.length <= 1) return list[0] ?? "nobody";
+  return `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+}
+
+/** "today", "yesterday", "3 days ago", "2 weeks ago", "4 months ago". */
+export function describeAge(thenMs: number, nowMs: number): string {
+  const days = Math.floor(Math.max(0, nowMs - thenMs) / 86_400_000);
+  if (days === 0) return "today";
+  if (days === 1) return "yesterday";
+  if (days < 14) return `${days} days ago`;
+  if (days < 60) return `${Math.floor(days / 7)} weeks ago`;
+  return `${Math.floor(days / 30)} months ago`;
+}
+
+function memberNamesFromSummary(r: GroupRoomSummary): string[] {
+  return r.members.map((m) => m.replace(/\s*\([^)]*\)\s*$/, "").trim()).filter(Boolean);
+}
+
+/** A one-line question the AI can ask the user as-is to resume a room. */
+export function resumeQuestion(r: GroupRoomSummary, nowMs: number): string {
+  const about = r.topic ?? (r.last_message ? r.last_message.slice(0, 60) : r.name);
+  const who = memberNamesFromSummary(r);
+  const withWho = who.length > 0 ? ` with ${who.join(" and ")}` : "";
+  return `Last time (${describeAge(r.updated_at, nowMs)}) you talked about "${about}"${withWho} in room ${r.code}. Continue there, or open a new room?`;
 }
 
 async function roomForMember(memberId: string): Promise<{
@@ -106,7 +168,14 @@ async function roomForMember(memberId: string): Promise<{
 }
 
 function memberList(proj: ChatProjection): string[] {
-  return activeMembers(proj).map((m) => `${m.name} (${m.client})`);
+  return activeMembers(proj).map((m) => m.name);
+}
+
+/** Last time a member did anything in the room (join, post, read). */
+async function lastActivity(roomDir: string, proj: ChatProjection, member: ChatMember): Promise<number> {
+  const posts = proj.messages.filter((m) => m.member_id === member.member_id).map((m) => m.at);
+  const seen = await readLastSeen(roomDir, member.member_id);
+  return Math.max(member.joined_at, seen ?? 0, ...posts);
 }
 
 /**
@@ -138,7 +207,7 @@ async function readUnread(params: {
       const closedOrLeft = projection.closed !== null || (me?.left_at ?? null) !== null;
       if (relevant || closedOrLeft || expired) {
         const last = projection.messages[projection.messages.length - 1];
-        if (last) await writeCursor(params.roomDir, params.memberId, last.seq);
+        await writeCursor(params.roomDir, params.memberId, last?.seq ?? 0);
         return { projection, unread, woke: relevant, timedOut: wantWait && expired && !relevant && !closedOrLeft };
       }
     }
@@ -152,16 +221,26 @@ function buildReadResult(params: {
   member: ChatMember;
   unread: ChatMessage[];
   status: string;
-  extraDisplayTop?: string;
+  top?: string;
+  sayToUser?: string;
 }) {
   const code = formatCode(params.meta.short_code);
   const replyExpected = params.unread.some((m) => expectsReplyFrom(m, params.member));
-  const unreadText = params.unread.length > 0 ? formatChatMessages(params.unread, code) : "";
-  const closedLine = params.projection.closed
-    ? `[${code}] Room closed${params.projection.closed.reason ? `: ${params.projection.closed.reason}` : ""}.`
-    : "";
-  const display = [params.extraDisplayTop ?? "", unreadText, closedLine].filter(Boolean).join("\n\n") ||
-    `[${code}] No new messages.`;
+  const parts: string[] = [];
+  if (params.top) parts.push(params.top);
+  if (params.unread.length > 0) parts.push(formatChatMessages(params.unread, code));
+  if (!params.top && params.unread.length === 0 && !params.projection.closed) parts.push("No new messages.");
+  parts.push(formatRoomFooter(code, params.projection, params.meta.policy));
+
+  const left = remainingAiTurns(params.projection, params.meta.policy);
+  const say =
+    params.sayToUser ??
+    (params.projection.closed
+      ? `Room ${code} has been closed.`
+      : left === 0
+        ? `The AIs in ${code} have paused and are waiting for you.`
+        : undefined);
+
   return {
     ok: true,
     status: params.status,
@@ -172,11 +251,14 @@ function buildReadResult(params: {
     unread_count: params.unread.length,
     reply_expected: replyExpected,
     room_closed: params.projection.closed !== null,
-    ai_turns: `${aiPostsSinceLastHuman(params.projection)}/${aiTurnLimit(params.projection, params.meta.policy)} since last human message`,
-    display,
+    ai_replies_left: left,
+    display: parts.join("\n\n"),
+    ...(say ? { say_to_user: say } : {}),
     instruction:
-      "Paste `display` into your chat verbatim (do not shorten it) before doing anything else." +
-      (replyExpected ? " A reply is expected from you: answer with handin_post." : ""),
+      "Paste `display` into your chat exactly as given before anything else." +
+      (replyExpected ? " A reply is expected from you: post it to the room." : "") +
+      " " +
+      USER_FACING_RULES,
     messages: params.unread.map((m) => ({
       seq: m.seq,
       from: m.from,
@@ -214,7 +296,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
               method: "notifications/claude/channel",
               params: {
                 content: formatChatMessage(msg, formatCode(meta.short_code)),
-                meta: { code: formatCode(meta.short_code), seq: String(msg.seq), from: msg.from, member_id: memberId },
+                meta: { code: formatCode(meta.short_code), from: msg.from, member_id: memberId },
               },
             })
             .catch(() => {
@@ -250,17 +332,17 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
   // 1. handin_join
   server.tool(
     "handin_join",
-    "Create or join a handin group room so this chat can talk with other AI chats (Claude, Antigravity, Codex, Cursor...) and the user. Without `code` a new room and #CODE are created; give the #CODE to the other chats. Returns your member_id (pass it to every other handin tool) and all messages you have not seen yet in `display` (paste it verbatim).",
+    "Open a shared room so this chat can talk with the user's other AI chats (Claude, Antigravity, Codex, Cursor...), or join one with its #CODE. Use when the user says things like 'work on this with Antigravity', 'open a room', or pastes a code like #K7M4. When you open a new room, tell the user: \"I opened room #K7M4. Paste #K7M4 into your other AI chat.\" Keep the returned member_id to yourself and pass it to every other handin tool.",
     {
-      code: z.string().optional().describe("4-char #CODE of an existing room. Omit to create a new room."),
-      name: z.string().min(1).describe("Your display name in the room, e.g. Claude, Antigravity, Codex"),
-      client: z.string().optional().describe("Your client app, e.g. claude-code, antigravity, cursor"),
-      chat_ref: z.string().optional().describe("A stable id of this chat/conversation if you know it; rejoining with the same chat_ref resumes the same member"),
-      member_id: z.string().optional().describe("Your existing member_id to resume after a restart"),
-      topic: z.string().optional().describe("What the room is for (new rooms only)"),
-      workspace_dir: z.string().optional().describe("Store the room inside this project folder (.handin/rooms/<CODE>) instead of the default per-user location"),
-      max_rounds_per_human: z.number().int().min(1).max(20).optional().describe("New rooms only: AI rounds allowed per human message (default 3)"),
-      human_label: z.string().optional().describe("New rooms only: how the human is labelled in the timeline (default Human)"),
+      code: z.string().optional().describe("Room code to join, e.g. #K7M4. Leave out to open a new room."),
+      name: z.string().min(1).describe("Your name in the room, e.g. Claude, Antigravity, Codex"),
+      client: z.string().optional().describe("Your app, e.g. claude-code, antigravity, cursor"),
+      chat_ref: z.string().optional().describe("A stable id of this conversation if you know one; the same id later resumes the same seat"),
+      member_id: z.string().optional().describe("Your member_id from earlier, to resume after a restart"),
+      topic: z.string().optional().describe("New rooms: what the room is for, in a few words the user would recognise later"),
+      workspace_dir: z.string().optional().describe("New rooms: keep the room inside this project folder instead of the per-user location"),
+      max_rounds_per_human: z.number().int().min(1).max(20).optional().describe("New rooms: AI rounds allowed each time the user speaks (default 3)"),
+      human_label: z.string().optional().describe("New rooms: how the user appears in the room (default You)"),
     },
     async (args) => {
       try {
@@ -271,8 +353,9 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
           const cursor = await readCursor(roomDir, member.member_id);
           const unread = unreadFor(projection, member.member_id, cursor);
           const last = projection.messages[projection.messages.length - 1];
-          if (last) await writeCursor(roomDir, member.member_id, last.seq);
+          await writeCursor(roomDir, member.member_id, last?.seq ?? 0, nowMs);
           startChannelPush(roomDir, meta, member.member_id, projection.messages);
+          const code = formatCode(meta.short_code);
           return okJson({
             ...buildReadResult({
               meta,
@@ -280,7 +363,8 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
               member,
               unread,
               status: "resumed",
-              extraDisplayTop: `[${formatCode(meta.short_code)}] ${member.name} is back. Members: ${memberList(projection).join(", ")}`,
+              top: `${member.name} is back in ${code}.`,
+              sayToUser: `I'm back in room ${code} with ${names(activeMembers(projection).filter((m) => m.member_id !== member.member_id))}.`,
             }),
             state_md: await readGroupStateMarkdown(roomDir),
           });
@@ -302,47 +386,77 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
           }));
           created = true;
         }
+        const code = formatCode(meta.short_code);
 
         let { projection } = await loadChat(roomDir, meta);
         if (projection.closed) {
-          return errJson("ROOM_CLOSED", `${formatCode(meta.short_code)} is closed. Call handin_join without a code to start a new room.`);
+          return errJson("ROOM_CLOSED", `${code} is closed. Call handin_join without a code to open a new room.`, {
+            say_to_user: `Room ${code} is closed. I can open a new room if you like.`,
+          });
         }
 
         let member: ChatMember | undefined = args.chat_ref ? findActiveMemberByChatRef(projection, args.chat_ref) : undefined;
         let status = "resumed";
         if (!member) {
-          if (findActiveMemberByName(projection, args.name)) {
-            return errJson(
-              "NAME_TAKEN",
-              `'${args.name}' is already an active member of ${formatCode(meta.short_code)} from another chat. Rejoin with your member_id (or the same chat_ref), or pick a different name such as '${args.name}-2'.`,
-            );
+          const sameName = findActiveMemberByName(projection, args.name);
+          if (sameName) {
+            const idleFor = nowMs - (await lastActivity(roomDir, projection, sameName));
+            if (idleFor < memberIdleMs()) {
+              return errJson(
+                "NAME_TAKEN",
+                `'${args.name}' is already active in ${code} from another chat. Rejoin with your member_id (or the same chat_ref), or use a different name such as '${args.name}-2'.`,
+                { say_to_user: `Another ${args.name} chat is already active in room ${code}. I can join as "${args.name}-2" instead, or you can continue in that chat.` },
+              );
+            }
+            // The earlier chat has been silent long enough: this chat takes over the same seat.
+            projection = await appendChatEvent(roomDir, meta, {
+              kind: "member_joined",
+              event_id: makeId("evt", nowMs),
+              at: nowMs,
+              member_id: sameName.member_id,
+              name: sameName.name,
+              client: args.client?.trim() || sameName.client,
+              chat_ref: args.chat_ref?.trim() || null,
+            });
+            member = projection.members[sameName.member_id]!;
+            status = "resumed";
+          } else {
+            const memberId = makeMemberId(meta.short_code, nowMs);
+            projection = await appendChatEvent(roomDir, meta, {
+              kind: "member_joined",
+              event_id: makeId("evt", nowMs),
+              at: nowMs,
+              member_id: memberId,
+              name: args.name.trim(),
+              client: args.client?.trim() || args.name.trim().toLowerCase(),
+              chat_ref: args.chat_ref?.trim() || null,
+            });
+            member = projection.members[memberId]!;
+            status = created ? "created" : "joined";
           }
-          const memberId = makeMemberId(meta.short_code, nowMs);
-          projection = await appendChatEvent(roomDir, meta, {
-            kind: "member_joined",
-            event_id: makeId("evt", nowMs),
-            at: nowMs,
-            member_id: memberId,
-            name: args.name.trim(),
-            client: args.client?.trim() || args.name.trim().toLowerCase(),
-            chat_ref: args.chat_ref?.trim() || null,
-          });
-          member = projection.members[memberId]!;
-          status = created ? "created" : "joined";
         }
 
         const cursor = await readCursor(roomDir, member.member_id);
         const unread = unreadFor(projection, member.member_id, cursor);
         const last = projection.messages[projection.messages.length - 1];
-        if (last) await writeCursor(roomDir, member.member_id, last.seq);
+        await writeCursor(roomDir, member.member_id, last?.seq ?? 0, nowMs);
         startChannelPush(roomDir, meta, member.member_id, projection.messages);
 
-        const code = formatCode(meta.short_code);
-        const top = created
-          ? `[${code}] Room created${meta.topic ? ` — ${meta.topic}` : ""}. Share ${code} with the other chats so they can join. Members: ${memberList(projection).join(", ")}`
-          : `[${code}] ${member.name} joined. Members: ${memberList(projection).join(", ")}`;
+        const others = activeMembers(projection).filter((m) => m.member_id !== member!.member_id);
+        let top: string;
+        let say: string;
+        if (status === "created") {
+          top = `Room ${code} is open${meta.topic ? ` — ${meta.topic}` : ""}.\nTo bring in another AI, paste ${code} into its chat.`;
+          say = `I opened room ${code}. Paste ${code} into your other AI chat to bring it in.`;
+        } else if (status === "joined") {
+          top = `${member.name} joined ${code}.`;
+          say = others.length > 0 ? `I joined room ${code}. ${names(others)} ${others.length === 1 ? "is" : "are"} here too.` : `I joined room ${code}.`;
+        } else {
+          top = `${member.name} is back in ${code}.`;
+          say = `I'm back in room ${code}${others.length > 0 ? ` with ${names(others)}` : ""}.`;
+        }
         return okJson({
-          ...buildReadResult({ meta, projection, member, unread, status, extraDisplayTop: top }),
+          ...buildReadResult({ meta, projection, member, unread, status, top, sayToUser: say }),
           topic: meta.topic,
           state_md: await readGroupStateMarkdown(roomDir),
         });
@@ -355,11 +469,11 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
   // 2. handin_read
   server.tool(
     "handin_read",
-    "Read new messages in your handin room (advances your read position). With wait_ms it waits without using tokens until a message for you, a human message, or a room close arrives. Paste `display` into your chat verbatim.",
+    "See what was said in your room since you last looked. With wait_ms it waits quietly (no tokens) until someone speaks to you, the user speaks, or the room closes. Paste `display` into your chat exactly as given.",
     {
       member_id: z.string().min(1).describe("Your member_id from handin_join"),
-      wait_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe("Max ms to wait for a relevant message (default 0 = return immediately)"),
-      poll_ms: z.number().int().min(50).max(5000).optional().describe("Poll interval while waiting (default 200)"),
+      wait_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe("How long to wait for a message for you (default 0 = just look)"),
+      poll_ms: z.number().int().min(50).max(5000).optional().describe("How often to check while waiting (default 200)"),
     },
     async ({ member_id, wait_ms, poll_ms }) => {
       try {
@@ -379,7 +493,13 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
               ? "waiting_timeout"
               : "no_new_messages";
         return okJson(
-          buildReadResult({ meta, projection: res.projection, member: res.projection.members[member_id] ?? member, unread: res.unread, status }),
+          buildReadResult({
+            meta,
+            projection: res.projection,
+            member: res.projection.members[member_id] ?? member,
+            unread: res.unread,
+            status,
+          }),
         );
       } catch (e) {
         return toErr(e, "READ_FAILED");
@@ -390,23 +510,24 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
   // 3. handin_post
   server.tool(
     "handin_post",
-    "Post a message to your handin room. Show the message in your chat before posting. `to` addresses specific members by name (default: everyone); only addressed AIs are expected to reply. Use author=\"human\" to relay what the user just told you. Attachments are copied into the room after Secret Guard checks. Returns any unread messages in `display`; with wait_reply_ms it then waits for the next message for you.",
+    "Say something in your room. Show the user what you are sending first. `to` names who should answer (default: everyone). When the user tells you something for the room, pass their words with author=\"human\". Files are shared only after a secret check. Returns new messages in `display`; with wait_reply_ms it then waits for the next message for you.",
     {
       member_id: z.string().min(1).describe("Your member_id from handin_join"),
-      body: z.string().describe("Message text (full, no summaries needed)"),
-      to: z.array(z.string()).optional().describe("Member names to address, or [\"all\"] (default all). \"human\" addresses the user"),
-      author: z.enum(["ai", "human"]).optional().describe("\"human\" when relaying the user's own words (default \"ai\")"),
+      body: z.string().describe("The message, in full"),
+      to: z.array(z.string()).optional().describe("Names of who should answer, or [\"all\"] (default all). \"human\" means the user"),
+      author: z.enum(["ai", "human"]).optional().describe("\"human\" when passing on the user's own words (default \"ai\")"),
       attachments: z
         .array(z.string())
         .optional()
-        .describe("Local file paths to attach: files in this workspace or the temp folder only, max 10 MB, binaries only as images/PDF (Secret Guard checked)"),
-      done: z.boolean().optional().describe("Mark this as your final word on the topic (no reply expected)"),
-      wait_reply_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe("After posting, wait up to this long for the next message for you (default 0)"),
+        .describe("Files to share: only from this project folder or the temp folder, up to 10 MB, binaries only as images/PDF"),
+      done: z.boolean().optional().describe("This is your last word on the topic (no answer needed)"),
+      wait_reply_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe("After sending, wait up to this long for the next message for you (default 0)"),
     },
     async (args) => {
       try {
         const { roomDir, meta, projection, member } = await roomForMember(args.member_id);
         const nowMs = Date.now();
+        const code = formatCode(meta.short_code);
         const storedAttachments: string[] = [];
         for (const p of args.attachments ?? []) {
           storedAttachments.push(
@@ -425,13 +546,14 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
           message_id: makeId("evt", nowMs).replace(/^evt_/, "msg_"),
         });
         if (!plan.ok) {
+          const userText = USER_ERROR_TEXT[plan.code];
           return errJson(plan.code, plan.message, {
-            display: `[${formatCode(meta.short_code)}] Not sent (${plan.code}): ${plan.message}`,
+            display: `Not sent. ${userText ?? plan.message}`,
+            ...(userText ? { say_to_user: userText } : {}),
           });
         }
         const afterPost = await appendChatEvent(roomDir, meta, plan.value);
         const sent = afterPost.messages.find((m) => m.message_id === plan.value.message_id)!;
-        const sentText = formatChatMessage(sent, formatCode(meta.short_code));
 
         const res = await readUnread({
           roomDir,
@@ -455,7 +577,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
             member: me,
             unread: res.unread,
             status,
-            extraDisplayTop: sentText,
+            top: formatChatMessage(sent, code),
           }),
           sent_seq: sent.seq,
         });
@@ -468,37 +590,56 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
   // 4. handin_rooms
   server.tool(
     "handin_rooms",
-    "List handin rooms on this machine (newest first) or search them by keyword, including message text. Give `code` to see one room's members and recent messages (STATE.md). Call this first when the user asks to talk with another AI again without giving a #CODE.",
+    "Find rooms from before (newest first), or search them by any word that was said. Use first when the user wants to talk with another AI again but gives no code. Each room has `ask_user`: a ready question to ask the user whether to continue there or open a new room. Give `code` to see that room's recent conversation.",
     {
-      query: z.string().optional().describe("Keyword to search room names, topics, members and messages"),
-      code: z.string().optional().describe("A #CODE to inspect in detail"),
+      query: z.string().optional().describe("A word to look for in room topics, members and messages"),
+      code: z.string().optional().describe("A room code to look into, e.g. #K7M4"),
     },
     async ({ query, code }) => {
       try {
+        const nowMs = Date.now();
         if (code) {
           const { roomDir, meta } = await openGroupRoom(code);
           const { projection } = await loadChat(roomDir, meta);
           const recent = projection.messages.slice(-20);
+          const fcode = formatCode(meta.short_code);
+          const header = `Room ${fcode}${meta.topic ? ` — ${meta.topic}` : ""}`;
           return okJson({
             ok: true,
-            code: formatCode(meta.short_code),
+            code: fcode,
             name: meta.name,
             topic: meta.topic,
             members: memberList(projection),
             room_closed: projection.closed !== null,
             message_count: projection.messages.length,
-            display: recent.length > 0 ? formatChatMessages(recent, formatCode(meta.short_code)) : `[${formatCode(meta.short_code)}] No messages yet.`,
+            display: [header, recent.length > 0 ? formatChatMessages(recent, fcode) : "No messages yet.", formatRoomFooter(fcode, projection, meta.policy)].join("\n\n"),
+            say_to_user: projection.closed
+              ? `Room ${fcode} is closed. I can open a new room.`
+              : `This is where room ${fcode} left off. Shall we continue there?`,
             state_md: await readGroupStateMarkdown(roomDir),
           });
         }
-        const rooms = await listRooms(query);
+        const rooms = (await listRooms(query)).filter((r) => r.kind === "group");
+        const withQuestions = rooms.map((r) => ({ ...r, ask_user: resumeQuestion(r, nowMs) }));
         const display =
-          rooms.length === 0
-            ? "No handin rooms found."
-            : rooms
-                .map((r) => `${r.code} ${r.name}${r.kind === "legacy" ? " (v0.2 session)" : ""}${r.members.length ? ` — ${r.members.join(", ")}` : ""}`)
+          withQuestions.length === 0
+            ? query
+              ? `No rooms mention "${query}".`
+              : "No rooms yet."
+            : withQuestions
+                .slice(0, 10)
+                .map((r, i) => {
+                  const who = memberNamesFromSummary(r);
+                  return `${i + 1}. ${r.code} — ${r.topic ?? r.name}${who.length ? ` (${who.join(", ")})` : ""} · ${describeAge(r.updated_at, nowMs)}`;
+                })
                 .join("\n");
-        return okJson({ ok: true, rooms, display });
+        const first = withQuestions[0];
+        return okJson({
+          ok: true,
+          rooms: withQuestions,
+          display,
+          say_to_user: first ? first.ask_user : "There are no rooms yet. I can open a new one.",
+        });
       } catch (e) {
         return toErr(e, "ROOMS_FAILED");
       }
@@ -508,11 +649,11 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
   // 5. handin_leave
   server.tool(
     "handin_leave",
-    "Leave your handin room, or close it for everyone with close_room=true (waiting members are released immediately). Use when the user says stop or the work is finished.",
+    "Leave your room, or end it for everyone with close_room=true (anyone waiting is released at once). Use when the user says stop, or the work is finished.",
     {
       member_id: z.string().min(1).describe("Your member_id from handin_join"),
-      close_room: z.boolean().optional().describe("Close the room for all members (default false: only you leave)"),
-      reason: z.string().optional().describe("Optional reason shown to the others"),
+      close_room: z.boolean().optional().describe("End the room for everyone (default: only you leave)"),
+      reason: z.string().optional().describe("A short note for the others"),
     },
     async ({ member_id, close_room, reason }) => {
       try {
@@ -539,9 +680,15 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
         watchers.get(member_id)?.close();
         watchers.delete(member_id);
         const display = close_room
-          ? `[${code}] ${member.name} closed the room${note ? `: ${note}` : ""}.`
-          : `[${code}] ${member.name} left the room${note ? `: ${note}` : ""}.`;
-        return okJson({ ok: true, code, room_closed: Boolean(close_room), display });
+          ? `${member.name} closed room ${code}${note ? `: ${note}` : ""}.`
+          : `${member.name} left room ${code}${note ? `: ${note}` : ""}.`;
+        return okJson({
+          ok: true,
+          code,
+          room_closed: Boolean(close_room),
+          display,
+          say_to_user: close_room ? `I closed room ${code}.` : `I left room ${code}.`,
+        });
       } catch (e) {
         return toErr(e, "LEAVE_FAILED");
       }

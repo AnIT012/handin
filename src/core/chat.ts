@@ -99,8 +99,10 @@ export interface ProjectChatOptions {
 }
 
 /** Events must be ordered by `event_id` (ULIDs sort by time). */
+export const DEFAULT_HUMAN_LABEL = "You";
+
 export function projectChat(events: readonly ChatEvent[], options: ProjectChatOptions = {}): ChatProjection {
-  const humanLabel = options.human_label?.trim() || "Human";
+  const humanLabel = options.human_label?.trim() || DEFAULT_HUMAN_LABEL;
   const members: Record<string, ChatMember> = {};
   const messages: ChatMessage[] = [];
   let closed: ChatProjection["closed"] = null;
@@ -254,7 +256,7 @@ export function planPostMessage(
       return {
         ok: false,
         code: "TURN_LIMIT_REACHED",
-        message: `AI turn limit reached (${used}/${limit} AI messages since the last human message). Wait for the human to speak, then relay it with handin_post(author="human").`,
+        message: `AI turn limit reached (${used}/${limit} AI messages since the user last spoke). Wait for the user, then relay what they say with author="human".`,
       };
     }
   }
@@ -300,17 +302,46 @@ function describeRecipients(to: readonly string[]): string {
   return to.join(", ");
 }
 
-/** Full, never-truncated text an AI must paste verbatim into its chat. */
-export function formatChatMessage(msg: ChatMessage, code: string): string {
-  const via = msg.via ? ` (via ${msg.via})` : "";
-  const flags = msg.done ? " [done]" : "";
-  const head = `[${code} #${msg.seq}] ${msg.from}${via} → ${describeRecipients(msg.to)}${flags}`;
-  const attach = msg.attachments.length > 0 ? `\nAttachments: ${msg.attachments.join(", ")}` : "";
-  return `${head}\n${msg.body}${attach}`;
+/** "artifacts/art_01J..._fix.diff" -> "fix.diff" (the stored path stays in the structured result). */
+export function attachmentDisplayName(storedPath: string): string {
+  const base = storedPath.split(/[/\\]/).pop() ?? storedPath;
+  return base.replace(/^art_[0-9A-Z]+_/, "");
 }
 
-export function formatChatMessages(msgs: readonly ChatMessage[], code: string): string {
+/**
+ * One chat bubble, LINE/Slack style: a bold "Sender → Recipient" line, then the
+ * full, never-truncated body, then attachment names. No internal ids.
+ * (`_code` is kept for API stability; the room code is shown once in the footer.)
+ */
+export function formatChatMessage(msg: ChatMessage, _code?: string): string {
+  const via = msg.via ? ` (in ${msg.via}'s chat)` : "";
+  const final = msg.done ? " · final" : "";
+  const lines = [`**${msg.from}${via} → ${describeRecipients(msg.to)}**${final}`, msg.body];
+  if (msg.attachments.length > 0) {
+    lines.push(`Attached: ${msg.attachments.map(attachmentDisplayName).join(", ")}`);
+  }
+  return lines.join("\n");
+}
+
+export function formatChatMessages(msgs: readonly ChatMessage[], code?: string): string {
   return msgs.map((m) => formatChatMessage(m, code)).join("\n\n");
+}
+
+/** AI messages still allowed before the room waits for the human. */
+export function remainingAiTurns(proj: ChatProjection, policy: ChatPolicy): number {
+  return Math.max(0, aiTurnLimit(proj, policy) - aiPostsSinceLastHuman(proj));
+}
+
+/** One quiet status line under the messages: room, who is in it, and when the AIs will pause. */
+export function formatRoomFooter(code: string, proj: ChatProjection, policy: ChatPolicy): string {
+  if (proj.closed) return `_${code} is closed._`;
+  const names = activeMembers(proj).map((m) => m.name);
+  const left = remainingAiTurns(proj, policy);
+  const pause =
+    left === 0
+      ? "the AIs are waiting for you to say something"
+      : `${left} more AI ${left === 1 ? "reply" : "replies"} before they wait for you`;
+  return `_${code} · ${names.join(", ") || "nobody yet"} · ${pause}_`;
 }
 
 export interface GroupStateHeader {

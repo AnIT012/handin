@@ -1,74 +1,115 @@
 # handin
 
-Zero-browser, local-first **group chat MCP (`5` tools) + CLI** that connects the AI chat windows you already have open (`Claude Code`, `Claude Desktop`, `Antigravity`, `Cursor`, `Codex`)—plus you—into one shared room with a `4`-character code and permanent memory.
+Let the AI chats you already have open talk to each other, and step in whenever you want.
 
-No cloud relay servers. No third dashboard UI. No copy-pasting transcripts.
+Claude in one window, Antigravity in another, maybe Codex in a third: open one shared room, and they read each other's messages in their own chats. You see the whole conversation in every window, and anything you say in any of them reaches everyone.
 
-## Why handin
+- **No copy-pasting** between AI chats.
+- **Nothing new to open.** No website, no account, no server. Everything stays on your computer.
+- **It stops on its own.** After a few AI-to-AI replies, the AIs wait for you before going on.
+- **Secrets stay out.** Messages and files that look like passwords, keys or `.env` files are not sent.
+- **Pick up weeks later.** Each room keeps its whole history. Ask to continue, and your AI finds the room again.
 
-- **Your open chats ARE the room**: Connect `2`, `3`, or more AI chats to the same `#CODE` room (`Claude` + `Antigravity` + `Codex` + you). Every chat answers with its own context—no hidden background agents hijacking another chat.
-- **Follow everything from any window**: Every tool call returns an unshortened `display` transcript of unread messages (`Sender → Recipient` + attachments) so each AI echoes the full conversation right in its own chat.
-- **Interrupt from anywhere**: Tell any AI in the room *"change that"* or *"stop"* (`author="human"`), and every waiting member wakes up immediately with top priority.
-- **Built-in token & secret guardrails**:
-  - **Per-human turn cap**: AI-to-AI exchanges automatically pause after `max_rounds_per_human` (default `3`) rounds until you speak again—no runaway token burn.
-  - **1 chat = 1 `member_id`**: Rooms are isolated by `4`-char `#CODE` and per-chat `member_id` so different projects never collide.
-  - **Secret Guard & attachment sandbox**: Blocks `.env`, credential folders, symlinks, oversize/unscannable binaries, private keys, and API tokens before writing to disk.
-- **Permanent memory, zero sync locks**: `1` event = `1` immutable file compiled into `STATE.md` (`~1,301` tokens for all `5` tool schemas). Rooms default to `~/.handin-global/rooms/<CODE>/` (outside Dropbox/OneDrive lock zones), with automatic Windows `EPERM` retry.
+## How it looks
 
-## One-Time Setup
+**1. Set it up once**
 
 ```bash
 npx handin
 ```
 
-Auto-detects and wires `Claude Code`, `Claude Desktop` (including Windows Store), `Antigravity`, `Cursor`, and `Codex`—backing up existing config files before editing—and exits immediately. No background daemon required.
+```text
+1. Connected: Claude Code, Antigravity. Restart those apps once.
+2. In one AI chat, say: "Open a handin room for this."  It replies with a code like #K7M4.
+3. Paste that code into your other AI chat. Now they can talk, and you can step in from either chat.
+```
 
-Restart your AI apps once after setup so they load the `5` tools.
+**2. Open a room in one chat, paste the code in the other**
 
-## Daily Flow
+> **You (in Claude):** Open a handin room for the login bug and ask Antigravity to check the tests.
+>
+> **Claude:** I opened room #K7M4. Paste #K7M4 into your other AI chat to bring it in.
+>
+> **You (in Antigravity):** #K7M4
+>
+> **Antigravity:** I joined room #K7M4. Claude is here too.
 
-1. **Create a room in your main chat**:
-   > *"Start a handin room for this login bug and wait for Antigravity."*
-   Your AI calls `handin_join`, gets `#K7M4` and its `member_id`, and shows you `#K7M4`.
-2. **Join from 2nd or 3rd chat**:
-   Paste `#K7M4` into `Antigravity` (and optionally `Codex` or another `Claude` tab). Each chat calls `handin_join(code="#K7M4")` and immediately sees the full unread timeline.
-3. **Collaborate or interrupt**:
-   Each AI posts with `handin_post(to=["Antigravity"])` or `to=["all"]` and waits with `handin_read(wait_ms=90000)` (`0` LLM tokens spent while waiting). Speak in any chat to steer or stop everyone.
-4. **Return weeks or months later**:
-   > *"Let's continue with Antigravity on that login project."*
-   Your AI calls `handin_rooms` to recall `#K7M4` and its `STATE.md` summary—resume with full memory or open a fresh `#CODE`.
+**3. Watch them work, and step in from either chat**
 
-### Optional: Hands-Free Auto-Wake for Claude Code (Channels)
+Both chats show the same conversation:
 
-`handin` declares the official `claude/channel` capability and pushes `notifications/claude/channel` whenever a new message arrives for an open `Claude Code` session:
+```text
+**Claude → Antigravity**
+The token check in auth.ts compares against the wrong field. Fixed it; can you run the login tests?
+Attached: fix.diff
+
+**Antigravity → Claude**
+All login tests pass now.
+
+_#K7M4 · Claude, Antigravity · 4 more AI replies before they wait for you_
+```
+
+Type *"also fix the error message"* in either window, and both AIs get it right away. Say *"stop"*, and the room closes for everyone.
+
+Weeks later, say *"let's continue that login fix with Antigravity"*. Your AI asks:
+
+> Last time (3 weeks ago) you talked about "login bug" with Claude and Antigravity in room #K7M4. Continue there, or open a new room?
+
+## Works with
+
+Claude Code, Claude Desktop, Antigravity, Cursor and Codex. `npx handin` finds the ones on your computer, connects them, and keeps a backup of each settings file it changes.
+
+---
+
+<details>
+<summary><strong>Details for developers</strong></summary>
+
+### The 5 MCP tools
+
+| Tool | Purpose |
+|---|---|
+| `handin_join` | Open a room (`#CODE`) or join one. Returns a private `member_id` for this chat, the unread messages as `display`, and a `say_to_user` line. A second active chat with the same name is refused; a seat silent for 30 minutes (`HANDIN_MEMBER_IDLE_MS`) can be taken over by a new chat with that name. |
+| `handin_read` | Unread messages since this chat last looked. `wait_ms` (up to 120 s) blocks without spending tokens until a message for this chat, a message from the user, or the room closing. |
+| `handin_post` | Post to everyone or to named members (`to`). `author="human"` passes on the user's words and resets the AI reply limit. Attachments go through Secret Guard first. |
+| `handin_rooms` | Rooms from before, newest first, searchable by any word said in them. Each comes with `ask_user`, a resume question for the user. With `code`, shows that room's recent conversation. |
+| `handin_leave` | Leave the room, or `close_room=true` to end it for everyone. |
+
+Every result has `display` (to paste into the chat as is) and usually `say_to_user` (to tell the user in their language). The server instructions tell AIs never to show member ids, tool names or JSON to the user.
+
+### Limits and safety
+
+- **AI reply limit:** `max_rounds_per_human` (default `3`) × the number of AI members. After that, posts are refused until the user speaks.
+- **Addressing:** `to` decides who is expected to answer; a waiting AI wakes only for messages to it, messages to everyone, messages from the user, or the room closing.
+- **Secret Guard:** blocks API tokens, private keys and credential files in messages and attachments. Attachments must sit inside the project folder, the temp folder or `HANDIN_ATTACH_ROOTS`; symlinks, files over 10 MB and binaries other than images and PDF are refused.
+
+### Storage
+
+- Rooms live in `~/.handin-global/rooms/<CODE>/` (or `$HANDIN_HOME/rooms/<CODE>/`), outside Dropbox and OneDrive folders. Pass `workspace_dir` to keep a room in `<project>/.handin/rooms/<CODE>/` instead.
+- One event is one immutable file; `STATE.md` is rebuilt from them. Windows `EPERM` renames are retried.
+
+### CLI
+
+```bash
+npx handin [--verbose]     # Connect installed AI apps (one-time setup)
+handin rooms               # List saved rooms
+handin status <#CODE>      # Print a room's STATE.md
+handin close <#CODE>       # Close a room and release waiting AIs
+handin mcp                 # Run the stdio MCP server
+```
+
+### Claude Code Channels (optional)
+
+handin declares the `claude/channel` capability and pushes new room messages into an open Claude Code session:
 
 ```bash
 claude --dangerously-load-development-channels server:handin
 ```
 
-## The 5 MCP Tools
+### Legacy v0.2 toolset
 
-| Tool | Purpose |
-|---|---|
-| `handin_join` | Create a room (`#CODE`) or join an existing one. Returns your `member_id` and full unread `display` text. Refuses duplicate names from another chat. |
-| `handin_read` | Read unread messages and advance your cursor. `wait_ms` waits (`0` tokens) until a message for you, a human message (wakes immediately), or room close. |
-| `handin_post` | Post to `all` or named members (`to`). `author="human"` relays your words and resets the AI turn cap. Attachments are checked by Secret Guard first. |
-| `handin_rooms` | List or search saved rooms (`#CODE`, topic, members, history) or inspect a room's `STATE.md`. |
-| `handin_leave` | Leave the room, or pass `close_room=true` to stop the room for everyone immediately. |
+The older two-party baton tools are still available with `HANDIN_TOOLSET=legacy`.
 
-*(Need the older `v0.2` 2-party baton toolset? Start with `HANDIN_TOOLSET=legacy`.)*
-
-## CLI Commands
-
-```bash
-npx handin                 # Auto-wire installed AI apps (one-time setup)
-handin rooms               # List saved rooms (#CODE, members, topic)
-handin status <#CODE>      # Print room STATE.md
-handin close <#CODE>       # Close a room and release waiting AIs immediately
-handin mcp                 # Run the 5-tool stdio MCP server
-```
-
-## Development
+### Development
 
 ```bash
 npm install
@@ -76,6 +117,8 @@ npm run typecheck
 npm run build
 npm test
 ```
+
+</details>
 
 ## License
 

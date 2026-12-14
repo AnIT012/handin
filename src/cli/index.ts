@@ -28,7 +28,7 @@ import {
   wireClientConfig,
   type SupportedClientId,
 } from "./clients.js";
-import { upsertAgentsMdSnippet } from "./onboarding.js";
+import { firstRunGuide, upsertAgentsMdSnippet } from "./onboarding.js";
 
 interface ParsedArgs {
   positional: string[];
@@ -70,7 +70,7 @@ function printHelp(): void {
   console.log(`handin — zero-browser, local-first group chat MCP & CLI for AI chats
 
 Usage:
-  npx handin                 One-time setup: auto-wire installed AI apps (Claude, Antigravity, Cursor, Codex)
+  npx handin [--verbose]     One-time setup: auto-wire installed AI apps (Claude, Antigravity, Cursor, Codex)
   handin init [--wire <all|none|id,id>] [--agents-md] [--dir <path>] [--dry-run]
   handin rooms [--dir <path>] [--json]
   handin status [<#CODE|path>] [--json]
@@ -82,21 +82,25 @@ Usage:
 async function wireDetectedClients(
   wireArg: string,
   dryRun: boolean,
-): Promise<void> {
+  quiet = false,
+): Promise<string[]> {
   const detected = await detectClients();
-  console.log("Detected AI clients:");
+  const log = (line: string) => {
+    if (!quiet) console.log(line);
+  };
+  log("Detected AI clients:");
   for (const c of detected) {
     const status = c.installed
       ? c.alreadyWired
         ? "installed (wired)"
         : "installed"
       : "not found";
-    console.log(`  - ${c.id.padEnd(14)} ${status} (${c.configPath})`);
+    log(`  - ${c.id.padEnd(14)} ${status} (${c.configPath})`);
   }
 
   if (wireArg === "none") {
-    console.log("Tip: run 'npx handin' or 'handin init --wire all' to register the 5-tool MCP server.");
-    return;
+    log("Tip: run 'npx handin' or 'handin init --wire all' to register the 5-tool MCP server.");
+    return [];
   }
 
   const cliEntry = fileURLToPath(import.meta.url);
@@ -114,6 +118,7 @@ async function wireDetectedClients(
             .filter(Boolean),
         );
 
+  const wired: string[] = [];
   for (const c of detected) {
     if (!wantedIds.has(c.id)) continue;
     const res = await wireClientConfig(c, wireSpec, { dryRun });
@@ -122,21 +127,25 @@ async function wireDetectedClients(
       : res.backupPath
         ? ` (backup saved)`
         : "";
-    console.log(`Wired ${c.label} -> ${res.configPath}${suffix}`);
+    log(`Wired ${c.label} -> ${res.configPath}${suffix}`);
+    wired.push(c.label);
   }
+  return wired;
 }
 
 async function cmdZeroSetup(parsed: ParsedArgs): Promise<void> {
   const dryRun = boolFlag(parsed, "dry-run");
-  await wireDetectedClients("all", dryRun);
+  const verbose = boolFlag(parsed, "verbose");
+  const wired = await wireDetectedClients("all", dryRun, !verbose);
   if (boolFlag(parsed, "agents-md") && !dryRun) {
     const dir = resolve(strFlag(parsed, "dir") ?? process.cwd());
     const res = await upsertAgentsMdSnippet(dir, basename(dir));
-    console.log(`Updated ${res.path} with handin pair protocol.`);
+    if (verbose) console.log(`Updated ${res.path} with handin pair protocol.`);
   }
-  console.log("\nReady! Restart your AI apps once to load the 5 handin tools.");
-  console.log('In your main chat, say: "Start a handin room and wait for Anti/Claude."');
-  console.log("Then paste the 4-char #CODE into your other AI chat(s).");
+  if (verbose) console.log("");
+  const guide = firstRunGuide(wired);
+  if (dryRun && wired.length > 0) guide[0] = guide[0]!.replace("1. Connected:", "1. (dry run, nothing changed) Would connect:");
+  for (const line of guide) console.log(line);
 }
 
 async function cmdInit(parsed: ParsedArgs): Promise<void> {

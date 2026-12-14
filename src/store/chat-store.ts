@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   DEFAULT_CHAT_POLICY,
+  DEFAULT_HUMAN_LABEL,
   projectChat,
   renderGroupStateMarkdown,
   type ChatEvent,
@@ -100,7 +101,7 @@ export async function createGroupRoom(
     short_code: code,
     name: options.name.trim() || "handin room",
     topic: options.topic?.trim() || null,
-    human_label: options.humanLabel?.trim() || "Human",
+    human_label: options.humanLabel?.trim() || DEFAULT_HUMAN_LABEL,
     created_at: nowMs,
     policy: { ...DEFAULT_CHAT_POLICY, ...(options.policy ?? {}) },
   };
@@ -258,25 +259,43 @@ export async function appendChatEvent(
   return projection;
 }
 
-export async function readCursor(roomDir: string, memberId: string): Promise<number> {
+interface CursorDoc {
+  last_read_seq: number;
+  last_seen_at: number | null;
+}
+
+async function readCursorDoc(roomDir: string, memberId: string): Promise<CursorDoc> {
   try {
-    const raw = JSON.parse(await readFile(join(roomDir, "cursors", `${memberId}.json`), "utf8")) as {
-      last_read_seq?: number;
+    const raw = JSON.parse(await readFile(join(roomDir, "cursors", `${memberId}.json`), "utf8")) as Partial<CursorDoc>;
+    return {
+      last_read_seq: typeof raw.last_read_seq === "number" ? raw.last_read_seq : 0,
+      last_seen_at: typeof raw.last_seen_at === "number" ? raw.last_seen_at : null,
     };
-    return typeof raw.last_read_seq === "number" ? raw.last_read_seq : 0;
   } catch {
-    return 0;
+    return { last_read_seq: 0, last_seen_at: null };
   }
 }
 
-export async function writeCursor(roomDir: string, memberId: string, lastReadSeq: number): Promise<void> {
+export async function readCursor(roomDir: string, memberId: string): Promise<number> {
+  return (await readCursorDoc(roomDir, memberId)).last_read_seq;
+}
+
+/** When this member's chat last used the room (read, post or join), or null if never recorded. */
+export async function readLastSeen(roomDir: string, memberId: string): Promise<number | null> {
+  return (await readCursorDoc(roomDir, memberId)).last_seen_at;
+}
+
+/** Moves the read position forward (never back) and records that the member's chat is alive. */
+export async function writeCursor(
+  roomDir: string,
+  memberId: string,
+  lastReadSeq: number,
+  nowMs: number = Date.now(),
+): Promise<void> {
   await mkdir(join(roomDir, "cursors"), { recursive: true });
-  const current = await readCursor(roomDir, memberId);
-  if (lastReadSeq <= current) return; // cursors only move forward
-  await atomicWriteFile(
-    join(roomDir, "cursors", `${memberId}.json`),
-    JSON.stringify({ last_read_seq: lastReadSeq }) + "\n",
-  );
+  const current = await readCursorDoc(roomDir, memberId);
+  const next: CursorDoc = { last_read_seq: Math.max(current.last_read_seq, lastReadSeq), last_seen_at: nowMs };
+  await atomicWriteFile(join(roomDir, "cursors", `${memberId}.json`), JSON.stringify(next) + "\n");
 }
 
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;

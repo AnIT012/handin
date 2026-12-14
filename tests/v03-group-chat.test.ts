@@ -88,7 +88,7 @@ describe("v0.3 group chat: human + 3 AI chats in one room", () => {
     expect(aRead.json.unread_count).toBe(1);
     expect(aRead.json.reply_expected).toBe(true);
     expect(aRead.json.display).toContain(longBody);
-    expect(aRead.json.display).toContain(`[${code} #1] Claude → everyone`);
+    expect(aRead.json.display).toContain("**Claude → everyone**");
 
     // Anti replies only to Claude.
     await anti.call("handin_post", { member_id: aId, body: "Looks good, starting.", to: ["claude"] });
@@ -159,7 +159,7 @@ describe("v0.3 group chat: human + 3 AI chats in one room", () => {
     expect(res.json.status).toBe("new_messages");
     expect(res.json.unread_count).toBe(2);
     expect(res.json.reply_expected).toBe(true);
-    expect(res.json.display).toContain("Human (via Antigravity)");
+    expect(res.json.display).toContain("**You (in Antigravity's chat) → Antigravity**");
     expect(res.json.display).toContain("Claude, fix the header wording too.");
   });
 
@@ -230,7 +230,8 @@ describe("v0.3 group chat: human + 3 AI chats in one room", () => {
     await writeFile(clean, "--- a/x.ts\n+++ b/x.ts\n+ok\n", "utf8");
     const ok = await claude.call("handin_post", { member_id: cId, body: "diff attached", attachments: [clean] });
     expect(ok.isError).toBe(false);
-    expect(ok.json.display).toMatch(/Attachments: artifacts\/art_[0-9A-Z]+_fix\.diff/);
+    expect(ok.json.display).toContain("Attached: fix.diff");
+    expect(ok.json.display).not.toContain("art_");
     expect(await readdir(join(home, "rooms", code, "artifacts"))).toHaveLength(1);
   });
 
@@ -243,7 +244,7 @@ describe("v0.3 group chat: human + 3 AI chats in one room", () => {
     const waiting = anti.call("handin_read", { member_id: a.json.member_id, wait_ms: 8000, poll_ms: 50 });
     await new Promise((r) => setTimeout(r, 200));
     const left = await claude.call("handin_leave", { member_id: c.json.member_id, close_room: true, reason: "done for today" });
-    expect(left.json.display).toContain("closed the room");
+    expect(left.json.display).toContain(`closed room ${c.json.code}`);
     const res = await waiting;
     expect(Date.now() - started).toBeLessThan(3000);
     expect(res.json.status).toBe("room_closed");
@@ -273,6 +274,103 @@ describe("v0.3 group chat: human + 3 AI chats in one room", () => {
     const detail = await claude.call("handin_rooms", { code: `#${defCode}` });
     expect(detail.json.display).toContain("the banana-colored button");
     expect(detail.json.state_md).toContain("## Members");
+  });
+});
+
+describe("v0.3 user-facing text: plain words, no internal ids", () => {
+  const INTERNAL = [/mb_[0-9A-Z]{4}_/, /handin_(join|read|post|rooms|leave)/, /member_id/, /chat_ref/, /author=/, /\bseq\b/, /art_[0-9A-Z]{10,}/];
+  const noInternals = (text: string) => {
+    for (const re of INTERNAL) expect(text, `leaked ${re}`).not.toMatch(re);
+  };
+
+  it("shows chat bubbles with a footer that counts the AI replies left, and keeps ids out of display and say_to_user", async () => {
+    const claude = await agent("claude");
+    const anti = await agent("antigravity");
+    const c = await claude.call("handin_join", { name: "Claude", topic: "login bug", max_rounds_per_human: 2 });
+    const code = c.json.code as string;
+    expect(c.json.say_to_user).toBe(`I opened room ${code}. Paste ${code} into your other AI chat to bring it in.`);
+    expect(c.json.display).toContain(`To bring in another AI, paste ${code} into its chat.`);
+    const a = await anti.call("handin_join", { code, name: "Antigravity" });
+    expect(a.json.say_to_user).toBe(`I joined room ${code}. Claude is here too.`);
+
+    // 2 rounds x 2 AIs = 4 AI replies before they wait for the human.
+    const p1 = await claude.call("handin_post", { member_id: c.json.member_id, body: "Found it in auth.ts", to: ["Antigravity"] });
+    expect(p1.json.display).toContain("**Claude → Antigravity**\nFound it in auth.ts");
+    expect(p1.json.display).toContain(`_${code} · Claude, Antigravity · 3 more AI replies before they wait for you_`);
+    expect(p1.json.ai_replies_left).toBe(3);
+    await anti.call("handin_post", { member_id: a.json.member_id, body: "ok" });
+    await claude.call("handin_post", { member_id: c.json.member_id, body: "fixed" });
+    const last = await anti.call("handin_post", { member_id: a.json.member_id, body: "verified", done: true });
+    expect(last.json.display).toContain("**Antigravity → everyone** · final");
+    expect(last.json.display).toContain("the AIs are waiting for you to say something");
+    expect(last.json.say_to_user).toBe(`The AIs in ${code} have paused and are waiting for you.`);
+
+    const blocked = await claude.call("handin_post", { member_id: c.json.member_id, body: "one more" });
+    expect(blocked.json.say_to_user).toBe("The AIs have paused and are waiting for you to say something.");
+
+    for (const r of [c, a, p1, last, blocked, await claude.call("handin_read", { member_id: c.json.member_id })]) {
+      noInternals(String(r.json.display));
+      noInternals(String(r.json.say_to_user ?? ""));
+    }
+  });
+
+  it("handin_rooms gives a ready-to-ask resume question for each room", async () => {
+    const claude = await agent("claude");
+    const anti = await agent("antigravity");
+    const c = await claude.call("handin_join", { name: "Claude", topic: "checkout page redesign" });
+    const code = c.json.code as string;
+    await anti.call("handin_join", { code, name: "Antigravity" });
+    await claude.call("handin_post", { member_id: c.json.member_id, body: "first draft is up" });
+
+    const listed = await claude.call("handin_rooms", {});
+    const room = listed.json.rooms.find((r: Json) => r.code === code);
+    expect(room.ask_user).toBe(
+      `Last time (today) you talked about "checkout page redesign" with Claude and Antigravity in room ${code}. Continue there, or open a new room?`,
+    );
+    expect(listed.json.say_to_user).toBe(room.ask_user);
+    expect(listed.json.display).toContain(`1. ${code} — checkout page redesign (Claude, Antigravity) · today`);
+    noInternals(listed.json.display);
+    noInternals(listed.json.say_to_user);
+
+    const empty = await claude.call("handin_rooms", { query: "no-such-word-xyz" });
+    expect(empty.json.display).toBe('No rooms mention "no-such-word-xyz".');
+  });
+
+  it("lets a new chat with the same name take over a seat that has gone quiet (weeks-later resume)", async () => {
+    const prev = process.env["HANDIN_MEMBER_IDLE_MS"];
+    try {
+      const old = await agent("claude-old");
+      const anti = await agent("antigravity");
+      const c = await old.call("handin_join", { name: "Claude", topic: "release notes" });
+      const code = c.json.code as string;
+      const a = await anti.call("handin_join", { code, name: "Antigravity" });
+      await anti.call("handin_post", { member_id: a.json.member_id, body: "left you a note", to: ["Claude"] });
+
+      const fresh = await agent("claude-new");
+      process.env["HANDIN_MEMBER_IDLE_MS"] = "3600000"; // still active -> refused
+      expect((await fresh.call("handin_join", { code, name: "Claude" })).json.code).toBe("NAME_TAKEN");
+
+      process.env["HANDIN_MEMBER_IDLE_MS"] = "0"; // gone quiet -> same seat, unread kept
+      const back = await fresh.call("handin_join", { code, name: "Claude" });
+      expect(back.isError).toBe(false);
+      expect(back.json.status).toBe("resumed");
+      expect(back.json.member_id).toBe(c.json.member_id);
+      expect(back.json.members).toEqual(["Claude", "Antigravity"]);
+      expect(back.json.display).toContain("left you a note");
+      expect(back.json.say_to_user).toBe(`I'm back in room ${code} with Antigravity.`);
+    } finally {
+      if (prev === undefined) delete process.env["HANDIN_MEMBER_IDLE_MS"];
+      else process.env["HANDIN_MEMBER_IDLE_MS"] = prev;
+    }
+  });
+
+  it("first-run guide is three plain lines", async () => {
+    const { firstRunGuide } = await import("../src/cli/onboarding.js");
+    const lines = firstRunGuide(["Claude Code", "Antigravity"]);
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe("1. Connected: Claude Code, Antigravity. Restart those apps once.");
+    expect(lines.join("\n")).not.toMatch(/member_id|handin_|MCP|config/i);
+    expect(firstRunGuide([])).toHaveLength(3);
   });
 });
 
