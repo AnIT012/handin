@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -208,6 +208,20 @@ describe("v0.3 group chat: human + 3 AI chats in one room", () => {
     await writeFile(keyInFile, "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n", "utf8");
     const contentBlocked = await claude.call("handin_post", { member_id: cId, body: "notes", attachments: [keyInFile] });
     expect(contentBlocked.json.code).toBe("SECRET_GUARD_BLOCKED");
+
+    await mkdir(join(work, ".aws"), { recursive: true });
+    const awsCreds = join(work, ".aws", "config.txt");
+    await writeFile(awsCreds, "[default]\nregion=x\n", "utf8");
+    const dirBlocked = await claude.call("handin_post", { member_id: cId, body: "creds", attachments: [awsCreds] });
+    expect(dirBlocked.json.code).toBe("SECRET_GUARD_BLOCKED");
+
+    const outside = await claude.call("handin_post", { member_id: cId, body: "pkg", attachments: [resolve("package.json")] });
+    expect(outside.json.code).toBe("ATTACHMENT_OUTSIDE_WORKSPACE");
+
+    const bin = join(work, "dump.bin");
+    await writeFile(bin, Buffer.from([1, 0, 2, 0, 3]));
+    const binRefused = await claude.call("handin_post", { member_id: cId, body: "bin", attachments: [bin] });
+    expect(binRefused.json.code).toBe("ATTACHMENT_BINARY_REFUSED");
 
     expect((await readdir(eventsDir)).length).toBe(before); // nothing was written
     expect(await readdir(join(home, "rooms", code, "artifacts"))).toHaveLength(0);

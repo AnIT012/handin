@@ -1,6 +1,6 @@
-import { mkdir, readdir, readFile, stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { lstat, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, delimiter, extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   DEFAULT_CHAT_POLICY,
   projectChat,
@@ -279,31 +279,78 @@ export async function writeCursor(roomDir: string, memberId: string, lastReadSeq
   );
 }
 
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+/** Binary attachments are only accepted for these (screenshots, PDFs); other binaries cannot be scanned. */
+const BINARY_ATTACHMENT_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf"]);
+
+function isInside(child: string, parent: string): boolean {
+  const rel = relative(parent, child);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/**
+ * Folders attachments may be read from: the MCP server's workspace, the OS temp
+ * folder, plus any extra roots in HANDIN_ATTACH_ROOTS (path-delimiter separated).
+ */
+export function defaultAttachmentRoots(workspaceDir: string): string[] {
+  const extra = (process.env["HANDIN_ATTACH_ROOTS"] ?? "")
+    .split(delimiter)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return [workspaceDir, tmpdir(), ...extra].map((p) => resolve(p));
+}
+
 /**
  * Copies a local file into the room's artifacts/ after Secret Guard checks the
- * path and (for text files) the content. Returns the stored relative path.
+ * full real path and the content. Only files under `allowedRoots` are read;
+ * symlinks, oversize files and unscannable binaries are refused.
+ * Returns the stored relative path.
  */
 export async function saveChatAttachment(
   roomDir: string,
   meta: GroupRoomMeta,
   sourcePath: string,
+  allowedRoots: readonly string[],
   nowMs?: number,
 ): Promise<string> {
   const abs = resolve(sourcePath);
   const name = basename(abs);
-  if (meta.policy.secret_guard) {
-    const pathScan = scanForSecrets({ paths: [name] });
-    if (!pathScan.clean) throw new SecretGuardError(pathScan.findings);
-  }
-  let info;
+  let linkInfo;
   try {
-    info = await stat(abs);
+    linkInfo = await lstat(abs);
   } catch {
     throw new ChatStoreError("ATTACHMENT_NOT_FOUND", `Attachment not found: ${name}`);
   }
+  if (linkInfo.isSymbolicLink()) {
+    throw new ChatStoreError("ATTACHMENT_SYMLINK", `Symbolic links cannot be attached: ${name}`);
+  }
+  const real = await realpath(abs);
+  const roots = await Promise.all(allowedRoots.map((r) => realpath(r).catch(() => resolve(r))));
+  if (!roots.some((root) => isInside(real, root))) {
+    throw new ChatStoreError(
+      "ATTACHMENT_OUTSIDE_WORKSPACE",
+      `Attachment '${name}' is outside the allowed folders (this workspace and the temp folder). Copy it into the workspace first, or add its folder to HANDIN_ATTACH_ROOTS.`,
+    );
+  }
+  if (meta.policy.secret_guard) {
+    const pathScan = scanForSecrets({ paths: [real] });
+    if (!pathScan.clean) throw new SecretGuardError(pathScan.findings);
+  }
+  const info = await stat(real);
   if (!info.isFile()) throw new ChatStoreError("ATTACHMENT_NOT_FILE", `Attachment is not a file: ${name}`);
-  const data = await readFile(abs);
-  if (meta.policy.secret_guard && !data.includes(0)) {
+  if (info.size > MAX_ATTACHMENT_BYTES) {
+    throw new ChatStoreError("ATTACHMENT_TOO_LARGE", `Attachment '${name}' is larger than ${MAX_ATTACHMENT_BYTES} bytes.`);
+  }
+  const data = await readFile(real);
+  if (data.includes(0)) {
+    if (!BINARY_ATTACHMENT_EXTENSIONS.has(extname(name).toLowerCase())) {
+      throw new ChatStoreError(
+        "ATTACHMENT_BINARY_REFUSED",
+        `Binary file '${name}' cannot be checked by Secret Guard. Only images and PDFs may be attached as binaries.`,
+      );
+    }
+  } else if (meta.policy.secret_guard) {
     const scan = scanForSecrets({ texts: [{ location: name, content: data.toString("utf8") }] });
     if (!scan.clean) throw new SecretGuardError(scan.findings);
   }

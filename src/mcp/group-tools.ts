@@ -24,6 +24,7 @@ import {
   codeFromMemberId,
   countChatEvents,
   createGroupRoom,
+  defaultAttachmentRoots,
   formatCode,
   listRooms,
   loadChat,
@@ -395,7 +396,10 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
       body: z.string().describe("Message text (full, no summaries needed)"),
       to: z.array(z.string()).optional().describe("Member names to address, or [\"all\"] (default all). \"human\" addresses the user"),
       author: z.enum(["ai", "human"]).optional().describe("\"human\" when relaying the user's own words (default \"ai\")"),
-      attachments: z.array(z.string()).optional().describe("Local file paths to attach (Secret Guard checked)"),
+      attachments: z
+        .array(z.string())
+        .optional()
+        .describe("Local file paths to attach: files in this workspace or the temp folder only, max 10 MB, binaries only as images/PDF (Secret Guard checked)"),
       done: z.boolean().optional().describe("Mark this as your final word on the topic (no reply expected)"),
       wait_reply_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe("After posting, wait up to this long for the next message for you (default 0)"),
     },
@@ -405,7 +409,9 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
         const nowMs = Date.now();
         const storedAttachments: string[] = [];
         for (const p of args.attachments ?? []) {
-          storedAttachments.push(await saveChatAttachment(roomDir, meta, p, nowMs));
+          storedAttachments.push(
+            await saveChatAttachment(roomDir, meta, p, defaultAttachmentRoots(ctx.defaultDir), nowMs),
+          );
         }
         const plan = planPostMessage(projection, meta.policy, {
           member_id: args.member_id,
