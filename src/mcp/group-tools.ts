@@ -124,9 +124,9 @@ const RESERVED_NAMES = new Set(["all", "everyone", "human", "you", "user", "syst
  * A member name is shown in bold chat headers and used for addressing, so it must not be
  * able to pass itself off as the user, as "everyone", or break the chat layout.
  */
-const ALPHABETS = ["Latin", "Greek", "Cyrillic", "Armenian", "Georgian", "Hebrew", "Arabic", "Hangul", "Thai", "Devanagari", "Cherokee"].map(
-  (s) => new RegExp(`\\p{Script=${s}}`, "u"),
-);
+/** Scripts a name may use. Anything else is refused (deny by default). */
+const ALPHABETS = ["Latin", "Greek", "Cyrillic", "Hangul"].map((s) => new RegExp(`^\\p{Script=${s}}$`, "u"));
+const CJK = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30fc]$/u;
 
 /** Letters from other alphabets that look like Latin ones (a subset of Unicode TR39 confusables). */
 const CONFUSABLES: Record<string, string> = {
@@ -158,7 +158,15 @@ export function memberNameProblem(name: string, humanLabel: string): string | nu
     return "Use a plain name made of letters, numbers, spaces, dots or dashes.";
   }
   // One alphabet per name (CJK may join any of them): a Cyrillic "о" inside "You" is how names get faked.
-  if (ALPHABETS.filter((re) => re.test(n)).length > 1) return "Use letters from one alphabet only.";
+  // One alphabet per name, optionally with Japanese/Chinese characters: a Cyrillic "о" inside "You" is how names get faked.
+  const used = new Set<number>();
+  for (const ch of n) {
+    if (!/\p{L}/u.test(ch) || CJK.test(ch)) continue;
+    const i = ALPHABETS.findIndex((re) => re.test(ch));
+    if (i < 0) return "Use letters from one alphabet only.";
+    used.add(i);
+  }
+  if (used.size > 1) return "Use letters from one alphabet only.";
   const skel = confusableSkeleton(n);
   if ([...RESERVED_NAMES].some((r) => confusableSkeleton(r) === skel) || skel === confusableSkeleton(normalizeMemberName(humanLabel))) {
     return `'${n}' is reserved for the user or for addressing everyone. Use the AI's own name, like Claude or Antigravity.`;
