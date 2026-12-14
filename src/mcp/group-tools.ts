@@ -1,5 +1,6 @@
 import { watch, type FSWatcher } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
@@ -14,6 +15,8 @@ import {
   planPostMessage,
   remainingAiTurns,
   unreadFor,
+  cleanLabel,
+  memberContext,
   type ChatMember,
   type ChatMessage,
   type ChatProjection,
@@ -190,6 +193,25 @@ export function describeAge(thenMs: number, nowMs: number): string {
   return `${Math.floor(days / 30)} months ago`;
 }
 
+/**
+ * A short project name from the folder this chat runs in, or null when the folder says nothing
+ * about the work (home, a drive root, system or app folders). Only the last folder name is kept.
+ */
+export function projectFromCwd(cwd: string, home = homedir()): string | null {
+  const dir = resolve(cwd);
+  if (dir === resolve(home) || dirname(dir) === dir) return null;
+  if (/[\\/](windows|system32|program files[^\\/]*|appdata|library|applications|usr|bin|tmp|temp)([\\/]|$)/i.test(dir)) return null;
+  return cleanLabel(basename(dir), 40);
+}
+
+/** "Claude (my-app · Fix login)" from a registry entry "Claude (claude-code · my-app · Fix login)". */
+function partnerLabel(partner: string): string {
+  const m = /^(.*?)\s*\(([^)]*)\)\s*$/.exec(partner);
+  if (!m) return partner;
+  const context = m[2]!.split(" · ").slice(1).join(" · ");
+  return context ? `${m[1]} (${context})` : m[1]!;
+}
+
 function memberNamesFromSummary(r: GroupRoomSummary): string[] {
   return r.members.map((m) => m.replace(/\s*\([^)]*\)\s*$/, "").trim()).filter(Boolean);
 }
@@ -225,6 +247,17 @@ async function roomForMember(memberId: string): Promise<{
 
 function memberList(proj: ChatProjection): string[] {
   return activeMembers(proj).map((m) => m.name);
+}
+
+/** Who is in the room and what each chat is working on, for the user. */
+function memberDetails(proj: ChatProjection): Array<{ name: string; project: string | null; chat_title: string | null }> {
+  return activeMembers(proj).map((m) => ({ name: m.name, project: m.project, chat_title: m.chat_title }));
+}
+
+function membersLine(proj: ChatProjection): string {
+  return activeMembers(proj)
+    .map((m) => (memberContext(m) ? `${m.name} (${memberContext(m)})` : m.name))
+    .join(", ");
 }
 
 /** Last time a member did anything in the room (join, post, read). */
@@ -394,6 +427,14 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
       name: z.string().min(1).describe("Your name in the room, e.g. Claude, Antigravity, Codex"),
       client: z.string().optional().describe("Your app, e.g. claude-code, antigravity, cursor"),
       chat_ref: z.string().optional().describe("A stable id of this conversation if you know one; the same id later resumes the same seat"),
+      project: z
+        .string()
+        .optional()
+        .describe("Always pass this: the project, repo or workspace this chat works on (e.g. my-app, or the Claude Project name). A short name, never a full path. If left out, the current folder's name is used."),
+      chat_title: z
+        .string()
+        .optional()
+        .describe("Always pass this: this chat's title or a few words on what it is doing (e.g. Fix login bug), so the user can tell the chats apart"),
       member_id: z.string().optional().describe("Your member_id from earlier, to resume after a restart"),
       topic: z.string().optional().describe("New rooms: what the room is for, in a few words the user would recognise later"),
       workspace_dir: z.string().optional().describe("New rooms: keep the room inside this project folder instead of the per-user location"),
@@ -473,6 +514,8 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
               name: sameName.name,
               client: args.client?.trim() || sameName.client,
               chat_ref: args.chat_ref?.trim() || null,
+              project: cleanLabel(args.project, 40) ?? sameName.project ?? projectFromCwd(process.cwd()),
+              chat_title: cleanLabel(args.chat_title) ?? null,
             });
             member = projection.members[sameName.member_id]!;
             status = "resumed";
@@ -490,6 +533,8 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
               name: normalizeMemberName(args.name),
               client: args.client?.trim() || normalizeMemberName(args.name).toLowerCase(),
               chat_ref: args.chat_ref?.trim() || null,
+              project: cleanLabel(args.project, 40) ?? projectFromCwd(process.cwd()),
+              chat_title: cleanLabel(args.chat_title) ?? null,
             });
             member = projection.members[memberId]!;
             status = created ? "created" : "joined";
@@ -663,13 +708,15 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
           const { projection } = await loadChat(roomDir, meta);
           const recent = projection.messages.slice(-20);
           const fcode = formatCode(meta.short_code);
-          const header = `Room ${fcode}${meta.topic ? ` — ${meta.topic}` : ""}`;
+          const who = membersLine(projection);
+          const header = `Room ${fcode}${meta.topic ? ` — ${meta.topic}` : ""}${who ? `\nIn the room: ${who}` : ""}`;
           return okJson({
             ok: true,
             code: fcode,
             name: meta.name,
             topic: meta.topic,
             members: memberList(projection),
+            member_details: memberDetails(projection),
             room_closed: projection.closed !== null,
             message_count: projection.messages.length,
             display: [header, recent.length > 0 ? formatChatMessages(recent, fcode) : "No messages yet.", formatRoomFooter(fcode, projection, meta.policy)].join("\n\n"),
@@ -689,8 +736,8 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
             : withQuestions
                 .slice(0, 10)
                 .map((r, i) => {
-                  const who = memberNamesFromSummary(r);
-                  return `${i + 1}. ${r.code} — ${r.topic ?? r.name}${who.length ? ` (${who.join(", ")})` : ""} · ${describeAge(r.updated_at, nowMs)}`;
+                  const who = r.members.map(partnerLabel);
+                  return `${i + 1}. ${r.code} — ${r.topic ?? r.name}${who.length ? ` · ${who.join(", ")}` : ""} · ${describeAge(r.updated_at, nowMs)}`;
                 })
                 .join("\n");
         const first = withQuestions[0];

@@ -63,6 +63,10 @@ Weeks later, say *"let's continue that login fix with Antigravity"*. Your AI ask
 
 `handin view` opens a page in your browser that lists your rooms and shows each conversation as it happens, with a green dot on the AIs that are active. It is for watching only: you still talk in the AI chats. From the page you can bring back an AI that went quiet (a new Claude Code window, or a line to paste into the other chat) and close a room. It only answers on this computer unless you add `--lan`, which prints a link with an access key.
 
+Each chat in a room shows which project it works on and its own title (for example `Claude (my-app · Fix login bug)`), so you can tell your windows apart.
+
+**On your phone:** run `handin view --lan` and open the printed link on a phone on the same Wi-Fi. Anyone with that link can watch your rooms and close them, so share it only on a network you trust, and restart `handin view` to get a new key. Away from home, use a private network such as Tailscale instead of opening a port on your router. The page is watch-only either way: it has no box to type into, and from a phone the wake button only shows the line to paste, so a leaked link cannot send words to your AIs or start programs on your computer.
+
 ## Works with
 
 Claude Code, Claude Desktop, Antigravity, Cursor and Codex. `npx handin` finds the ones on your computer, connects them, and keeps a backup of each settings file it changes.
@@ -128,7 +132,7 @@ handin view [--port 4321] [--lan] [--no-open]   # Watch-only live page of your r
 The same room from a shell script, CI job or test harness, without an MCP client (add `--json` for the raw result):
 
 ```bash
-handin join --name Builder --topic "nightly checks"            # prints the room code and a member id
+handin join --name Builder --project my-app --topic "nightly checks"   # prints the room code and a member id
 handin post --member <id> --body "tests are red" --to Reviewer --attach report.txt
 handin read --member <id> --wait 60000                          # waits up to 60 s for a reply
 handin leave --member <id> --close

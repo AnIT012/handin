@@ -242,7 +242,7 @@ export async function appendChatEvent(
 
   const names = Object.values(projection.members)
     .filter((m) => m.left_at === null)
-    .map((m) => `${m.name} (${m.client})`);
+    .map((m) => `${m.name} (${[m.client, m.project, m.chat_title].filter(Boolean).join(" · ")})`);
   const last = projection.messages[projection.messages.length - 1];
   const reg = await readRoomRegistry();
   const prev = reg.rooms.find((r) => normalizeShortCode(r.code) === meta.short_code);

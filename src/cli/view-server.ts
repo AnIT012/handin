@@ -30,6 +30,8 @@ const CODE_RE = /^#?([0-9A-Z]{4})$/i;
 export interface ViewMember {
   name: string;
   client: string;
+  project: string | null;
+  chat_title: string | null;
   active: boolean;
   last_activity: number;
 }
@@ -53,6 +55,8 @@ export interface ViewRoomSummary {
   active: boolean;
   closed: boolean;
   updated_at: number;
+  /** "Claude · my-app, Antigravity · web" */
+  who: string;
 }
 
 export interface ViewRoomDetail {
@@ -71,7 +75,14 @@ async function memberViews(roomDir: string, proj: ChatProjection, nowMs: number)
     const posts = proj.messages.filter((x) => x.member_id === m.member_id).map((x) => x.at);
     const seen = await readLastSeen(roomDir, m.member_id);
     const last = Math.max(m.joined_at, seen ?? 0, ...posts);
-    out.push({ name: m.name, client: m.client, active: nowMs - last < ACTIVE_WINDOW_MS, last_activity: last });
+    out.push({
+      name: m.name,
+      client: m.client,
+      project: m.project,
+      chat_title: m.chat_title,
+      active: nowMs - last < ACTIVE_WINDOW_MS,
+      last_activity: last,
+    });
   }
   return out;
 }
@@ -95,6 +106,7 @@ export async function viewRooms(nowMs = Date.now()): Promise<ViewRoomSummary[]> 
         active: !closed && members.some((m) => m.active),
         closed,
         updated_at: r.updated_at,
+        who: members.map((m) => (m.project ? `${m.name} · ${m.project}` : m.name)).join(", "),
       });
     } catch {
       // A room that cannot be read is left out of the list.
@@ -186,13 +198,14 @@ export interface WakeResult {
   message: string;
 }
 
-async function wakeMember(code: string, name: string, cliPath: string): Promise<WakeResult> {
+async function wakeMember(code: string, name: string, cliPath: string, allowLaunch: boolean): Promise<WakeResult> {
   const room = await viewRoom(code);
   const member = room.members.find((m) => m.name.toLowerCase() === name.toLowerCase());
   if (!member) return { ok: false, launched: false, invite: "", message: `${name} is not in ${room.code}.` };
   const invite = inviteText(room.code, member.name);
   const isClaude = /claude/i.test(member.client) || /claude/i.test(member.name);
-  if (isClaude && hasClaudeCli()) {
+  // Only a request from this computer may open a window on it; a phone gets the line to paste.
+  if (allowLaunch && isClaude && hasClaudeCli()) {
     const launch = buildWakeLaunch(process.platform, process.execPath, cliPath, invite);
     if (launch) {
       try {
@@ -410,7 +423,9 @@ export async function startViewServer(options: ViewServerOptions): Promise<ViewS
     if (req.method === "POST" && action === "/wake") {
       const body = await readBody(req);
       const name = typeof body["member"] === "string" ? body["member"] : "";
-      sendJson(res, 200, await wakeMember(code, name, options.cliPath));
+      const remote = req.socket.remoteAddress ?? "";
+      const local = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+      sendJson(res, 200, await wakeMember(code, name, options.cliPath, local));
       return;
     }
 
@@ -544,6 +559,7 @@ export const VIEW_SCRIPT = `
       top.appendChild(el("span", "room-count", r.closed ? "closed" : r.ai_count + (r.ai_count === 1 ? " AI" : " AIs")));
       row.appendChild(top);
       row.appendChild(el("span", "room-topic", r.topic));
+      if (r.who) row.appendChild(el("span", "room-who", r.who));
       row.addEventListener("click", function () { select(r.code); });
       list.appendChild(row);
     });
@@ -560,6 +576,8 @@ export const VIEW_SCRIPT = `
       var chip = el("span", "member");
       chip.appendChild(el("span", "dot" + (m.active ? " on" : "")));
       chip.appendChild(el("span", "member-name", m.name));
+      var context = [m.project, m.chat_title].filter(function (x) { return x; }).join(" \u00b7 ");
+      if (context) chip.appendChild(el("span", "member-context", context));
       chip.appendChild(el("span", "member-state", m.active ? "Active" : "Idle"));
       if (!m.active && !room.closed) {
         var wake = el("button", "link", "Wake");
@@ -684,6 +702,8 @@ aside { background:var(--drawer); border-right:1px solid var(--line); display:fl
 .room-top { display:flex; align-items:center; gap:8px; }
 .room-code { font-weight:700; font-variant-numeric:tabular-nums; }
 .room-count { margin-left:auto; font-size:12px; color:var(--muted); }
+.room-who { font-size:12px; color:var(--muted); padding-left:16px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; opacity:.8; }
+.member-context { color:var(--muted); max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .room-topic { font-size:13px; color:var(--muted); padding-left:16px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .dot { width:8px; height:8px; border-radius:50%; background:var(--idle); flex:none; }
 .dot.on { background:var(--green); }

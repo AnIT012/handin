@@ -35,6 +35,10 @@ export interface MemberJoinedEvent extends ChatEventBase {
   name: string;
   client: string;
   chat_ref: string | null;
+  /** Which project/repo/folder this chat works on (optional, short, no paths). */
+  project?: string | null;
+  /** The chat's own title, so the user can tell which window it is (optional). */
+  chat_title?: string | null;
 }
 
 export interface MemberLeftEvent extends ChatEventBase {
@@ -67,8 +71,28 @@ export interface ChatMember {
   name: string;
   client: string;
   chat_ref: string | null;
+  project: string | null;
+  chat_title: string | null;
   joined_at: number;
   left_at: number | null;
+}
+
+/** Strips control, bidi and Markdown characters from a short label and caps its length. */
+export function cleanLabel(raw: string | null | undefined, max = 60): string | null {
+  if (!raw) return null;
+  const s = raw
+    .normalize("NFKC")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, "")
+    .replace(/[()\[\]*_`#<>|~\\]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return null;
+  return [...s].length > max ? [...s].slice(0, max - 1).join("") + "…" : s;
+}
+
+/** "my-app · Fix login" for a member, or "" when neither is known. */
+export function memberContext(m: Pick<ChatMember, "project" | "chat_title">): string {
+  return [m.project, m.chat_title].filter(Boolean).join(" · ");
 }
 
 export interface ChatMessage {
@@ -116,6 +140,8 @@ export function projectChat(events: readonly ChatEvent[], options: ProjectChatOp
           name: ev.name,
           client: ev.client,
           chat_ref: ev.chat_ref,
+          project: ev.project ?? prev?.project ?? null,
+          chat_title: ev.chat_title ?? prev?.chat_title ?? null,
           joined_at: prev?.joined_at ?? ev.at,
           left_at: null,
         };

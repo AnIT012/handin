@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { callGroupTool } from "../src/cli/group-cli.js";
+import { cleanLabel } from "../src/core/chat.js";
+import { projectFromCwd } from "../src/mcp/group-tools.js";
 import { buildWakeLaunch, renderViewHtml, startViewServer, VIEW_SCRIPT, type ViewServer } from "../src/cli/view-server.js";
 
 const EVIL = `<img src=x onerror="alert(1)"></div><script>alert(2)</script>`;
@@ -157,6 +159,44 @@ describe("handin view server", () => {
   });
 });
 
+describe("which project and chat each AI is in", () => {
+  it("is stored on join, shown in room lists and in handin view, and cleaned of paths and markup", async () => {
+    const a = await callGroupTool("handin_join", { name: "Claude", project: "my-app", chat_title: "Fix **login** bug", topic: "login" });
+    const code = String(a.json["code"]);
+    await callGroupTool("handin_join", { name: "Antigravity", code, project: "web\u202e", chat_title: "UI check" });
+
+    const rooms = await callGroupTool("handin_rooms", {});
+    expect(String(rooms.json["display"])).toContain("Claude (my-app · Fix login bug)");
+    expect(String(rooms.json["display"])).toContain("Antigravity (web · UI check)");
+    expect(String(rooms.json["display"])).not.toContain("claude-code");
+
+    const one = await callGroupTool("handin_rooms", { code });
+    expect(one.json["member_details"]).toEqual([
+      { name: "Claude", project: "my-app", chat_title: "Fix login bug" },
+      { name: "Antigravity", project: "web", chat_title: "UI check" },
+    ]);
+    expect(String(one.json["display"])).toContain("In the room: Claude (my-app · Fix login bug), Antigravity (web · UI check)");
+
+    view = await startViewServer({ port: 0, cliPath: "unused" });
+    const port = portOf(view);
+    const list = JSON.parse((await raw(port, "/api/rooms", { headers: { "x-handin-token": view.token } })).body).rooms;
+    expect(list[0].who).toBe("Claude · my-app, Antigravity · web");
+    const room = JSON.parse((await raw(port, `/api/rooms/${encodeURIComponent(code)}`, { headers: { "x-handin-token": view.token } })).body).room;
+    expect(room.members[0]).toMatchObject({ project: "my-app", chat_title: "Fix login bug" });
+  });
+
+  it("falls back to the current folder's name, but never to home, system or app folders", () => {
+    const home = join("C:", "Users", "someone");
+    expect(projectFromCwd(join(home, "dev", "my-app"), home)).toBe("my-app");
+    expect(projectFromCwd(home, home)).toBeNull();
+    expect(projectFromCwd(join("C:", "Windows", "System32"), home)).toBeNull();
+    expect(projectFromCwd(join(home, "AppData", "Local", "Programs", "Antigravity"), home)).toBeNull();
+    expect(projectFromCwd("/", "/home/someone")).toBeNull();
+    expect(cleanLabel("a".repeat(80), 40)).toHaveLength(40);
+    expect(cleanLabel(" \u0007 ")).toBeNull();
+  });
+});
+
 describe("handin view page", () => {
   it("embeds the script that is tested here, has no message input, and parses", () => {
     const html = renderViewHtml("abc123", "bm9uY2U=");
@@ -175,8 +215,8 @@ describe("handin view page", () => {
       topic: EVIL,
       closed: false,
       members: [
-        { name: "Claude", client: "claude-code", active: true, last_activity: 1 },
-        { name: "Antigravity", client: "antigravity", active: false, last_activity: 1 },
+        { name: "Claude", client: "claude-code", project: "my-app", chat_title: "Fix login", active: true, last_activity: 1 },
+        { name: "Antigravity", client: "antigravity", project: null, chat_title: null, active: false, last_activity: 1 },
       ],
       messages: [{ seq: 1, from: "Claude", via: null, human: false, to: "everyone", body: EVIL, attachments: ["fix.diff"], done: false, at: 0 }],
       ai_replies_left: 5,
@@ -192,6 +232,7 @@ describe("handin view page", () => {
     const roomButton = harness.find((e) => e.className.split(" ").includes("room"));
     expect(roomButton?.text()).toContain(EVIL);
     expect(harness.byId("room-code").textContent).toBe("#ABCD");
+    expect(harness.find((e) => e.className === "member-context")?.textContent).toBe("my-app \u00b7 Fix login");
     const body = harness.find((e) => e.className === "msg-body");
     expect(body?.textContent).toBe(EVIL);
     expect(harness.find((e) => e.className === "file")?.textContent).toBe("fix.diff");

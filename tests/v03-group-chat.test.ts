@@ -328,7 +328,7 @@ describe("v0.3 user-facing text: plain words, no internal ids", () => {
       `Last time (today) you talked about "checkout page redesign" with Claude and Antigravity in room ${code}. Continue there, or open a new room?`,
     );
     expect(listed.json.say_to_user).toBe(room.ask_user);
-    expect(listed.json.display).toContain(`1. ${code} — checkout page redesign (Claude, Antigravity) · today`);
+    expect(listed.json.display).toContain(`1. ${code} — checkout page redesign · Claude (handin), Antigravity (handin) · today`);
     noInternals(listed.json.display);
     noInternals(listed.json.say_to_user);
 

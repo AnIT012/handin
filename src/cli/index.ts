@@ -89,7 +89,7 @@ Usage:
   handin view [--port 4321] [--lan] [--no-open]   Watch-only live monitor of your rooms in the browser
 
   For scripts, CI and harnesses (same behaviour as the MCP tools; add --json for raw output):
-  handin join [--code <#CODE>] --name <name> [--topic <text>] [--workspace <dir>] [--json]
+  handin join [--code <#CODE>] --name <name> [--project <name>] [--chat-title <text>] [--topic <text>] [--workspace <dir>] [--json]
   handin post --member <id> --body <text> [--to <name>]... [--author ai|human] [--attach <path>]... [--done] [--wait <ms>] [--json]
   handin read --member <id> [--wait <ms>] [--json]
   handin leave --member <id> [--close] [--reason <text>] [--json]
@@ -159,6 +159,10 @@ async function cmdJoin(parsed: ParsedArgs): Promise<void> {
   if (client) args["client"] = client;
   const member = strFlag(parsed, "member");
   if (member) args["member_id"] = member;
+  const project = strFlag(parsed, "project");
+  if (project) args["project"] = project;
+  const title = strFlag(parsed, "chat-title");
+  if (title) args["chat_title"] = title;
   await cmdTool("handin_join", args, parsed);
 }
 
