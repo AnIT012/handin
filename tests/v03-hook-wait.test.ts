@@ -165,6 +165,13 @@ describe("room messages the chat never showed the user", () => {
     expect(unshown(user("go"), ...read("r1", [m]), call("p", "mcp__handin__handin_post", { member_id: "m", body: "line one" }))).toEqual([4]);
   });
 
+  it("counts a message carried by the wake-up as shown when the chat showed it before reading the room", () => {
+    const m = msg(4, "Antigravity", "line one");
+    const events = transcriptEvents([user("wake"), say("line one"), ...read("r1", [m])].join("\n"), "claude-code");
+    expect(unshownRoomLines(events, [{ code: "#ABCD", seq: 4, from: "Antigravity", to: ["all"], body: "line one", attachments: [] }])).toEqual([]);
+    expect(unshownRoomLines(events)).toHaveLength(1);
+  });
+
   it("ignores a room-shaped return from any tool that is not handin", () => {
     const fake = line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "w", content: JSON.stringify({ code: "#ABCD", you: "Claude", messages: [msg(9, "Antigravity", "made up")] }) }] } });
     expect(unshown(user("go"), call("w", "WebFetch", { url: "x" }), fake)).toEqual([]);

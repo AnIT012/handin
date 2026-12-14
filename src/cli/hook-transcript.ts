@@ -287,11 +287,17 @@ export function unshownRoomLines(events: readonly TranscriptEvent[], delivered: 
       }
     }
   }
-  const missing = new Map<string, RoomLine>();
-  for (const { at, line } of received) {
-    const after = loose(shown.filter((s) => s.at > at).map((s) => s.text).join("\n"));
-    if (!wasShown(line, after)) missing.set(`${line.code}:${line.seq}`, line);
-    else missing.delete(`${line.code}:${line.seq}`);
+  // A message may arrive twice (carried by the wake-up, then read): it counts from the first time.
+  const first = new Map<string, { at: number; line: RoomLine }>();
+  for (const r of received) {
+    const key = `${r.line.code}:${r.line.seq}`;
+    const had = first.get(key);
+    if (!had || r.at < had.at) first.set(key, r);
   }
-  return [...missing.values()].sort((a, b) => (a.code === b.code ? a.seq - b.seq : a.code.localeCompare(b.code)));
+  const missing: RoomLine[] = [];
+  for (const { at, line } of first.values()) {
+    const after = loose(shown.filter((s) => s.at > at).map((s) => s.text).join("\n"));
+    if (!wasShown(line, after)) missing.push(line);
+  }
+  return missing.sort((a, b) => (a.code === b.code ? a.seq - b.seq : a.code.localeCompare(b.code)));
 }
