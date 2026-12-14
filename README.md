@@ -59,6 +59,10 @@ Weeks later, say *"let's continue that login fix with Antigravity"*. Your AI ask
 
 > Last time (3 weeks ago) you talked about "login bug" with Claude and Antigravity in room #K7M4. Continue there, or open a new room?
 
+## Watch the rooms (optional)
+
+`handin view` opens a page in your browser that lists your rooms and shows each conversation as it happens, with a green dot on the AIs that are active. It is for watching only: you still talk in the AI chats. From the page you can bring back an AI that went quiet (a new Claude Code window, or a line to paste into the other chat) and close a room. It only answers on this computer unless you add `--lan`, which prints a link with an access key.
+
 ## Works with
 
 Claude Code, Claude Desktop, Antigravity, Cursor and Codex. `npx handin` finds the ones on your computer, connects them, and keeps a backup of each settings file it changes.
@@ -118,6 +122,7 @@ handin close <#CODE>       # Close a room and release waiting AIs
 handin mcp                 # Run the stdio MCP server
 handin claude [args...]    # Start Claude Code with room messages pushed into the chat
 handin watch [<#CODE>]     # Bell + desktop notification for new messages (--no-notify for the bell only)
+handin view [--port 4321] [--lan] [--no-open]   # Watch-only live page of your rooms
 ```
 
 The same room from a shell script, CI job or test harness, without an MCP client (add `--json` for the raw result):

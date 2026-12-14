@@ -29,6 +29,8 @@ import {
   type SupportedClientId,
 } from "./clients.js";
 import { callGroupTool, renderToolResult, runClaude, watchRooms } from "./group-cli.js";
+import { openInBrowser, startViewServer } from "./view-server.js";
+import { networkInterfaces } from "node:os";
 import { firstRunGuide, upsertAgentsMdSnippet } from "./onboarding.js";
 
 interface ParsedArgs {
@@ -84,6 +86,7 @@ Usage:
 
   handin claude [claude args...]   Start Claude Code with room messages pushed into the chat
   handin watch [<#CODE>] [--no-notify]   Bell + desktop notification for new room messages
+  handin view [--port 4321] [--lan] [--no-open]   Watch-only live monitor of your rooms in the browser
 
   For scripts, CI and harnesses (same behaviour as the MCP tools; add --json for raw output):
   handin join [--code <#CODE>] --name <name> [--topic <text>] [--workspace <dir>] [--json]
@@ -111,6 +114,30 @@ function requireFlag(parsed: ParsedArgs, key: string): string {
   const v = strFlag(parsed, key);
   if (!v) throw new Error(`--${key} is required. Run 'handin help' for usage.`);
   return v;
+}
+
+async function cmdView(parsed: ParsedArgs): Promise<void> {
+  const lan = boolFlag(parsed, "lan");
+  const port = strFlag(parsed, "port") ? Number(strFlag(parsed, "port")) : 4321;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("--port must be a number between 0 and 65535.");
+  const view = await startViewServer({ port, lan, cliPath: fileURLToPath(import.meta.url) });
+  const local = view.url.replace("<this-computer's-address>", "127.0.0.1");
+  console.log(`handin view is running: ${local}`);
+  if (lan) {
+    const addrs = Object.values(networkInterfaces())
+      .flat()
+      .filter((a): a is NonNullable<typeof a> => Boolean(a) && a!.family === "IPv4" && !a!.internal)
+      .map((a) => a.address);
+    for (const a of addrs) console.log(`On your network: ${view.url.replace("<this-computer's-address>", a)}`);
+    console.log("Anyone with this link can watch your rooms and close them. Share it only on a network you trust.");
+  }
+  console.log("Watch only: the AIs keep talking in their own chats. Ctrl+C to stop.");
+  if (!boolFlag(parsed, "no-open")) openInBrowser(local);
+  await new Promise<void>((resolve) => {
+    const stop = () => void view.close().then(resolve);
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+  });
 }
 
 async function cmdTool(tool: string, args: Record<string, unknown>, parsed: ParsedArgs): Promise<void> {
@@ -439,6 +466,9 @@ async function main(): Promise<void> {
       case "close":
       case "stop":
         await cmdStop(parsed);
+        break;
+      case "view":
+        await cmdView(parsed);
         break;
       case "watch":
         await watchRooms({ code: parsed.positional[1], notify: !boolFlag(parsed, "no-notify") });

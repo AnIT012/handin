@@ -1,0 +1,354 @@
+import { request } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { callGroupTool } from "../src/cli/group-cli.js";
+import { buildWakeLaunch, renderViewHtml, startViewServer, VIEW_SCRIPT, type ViewServer } from "../src/cli/view-server.js";
+
+const EVIL = `<img src=x onerror="alert(1)"></div><script>alert(2)</script>`;
+
+let home = "";
+let prevHome: string | undefined;
+let view: ViewServer | null = null;
+
+beforeEach(async () => {
+  prevHome = process.env["HANDIN_HOME"];
+  home = await mkdtemp(join(tmpdir(), "handin-view-"));
+  process.env["HANDIN_HOME"] = home;
+});
+
+afterEach(async () => {
+  await view?.close();
+  view = null;
+  if (prevHome === undefined) delete process.env["HANDIN_HOME"];
+  else process.env["HANDIN_HOME"] = prevHome;
+  await rm(home, { recursive: true, force: true });
+});
+
+async function makeRoom(): Promise<string> {
+  const a = await callGroupTool("handin_join", { name: "Claude", client: "claude-code", topic: EVIL });
+  const code = String(a.json["code"]);
+  const b = await callGroupTool("handin_join", { name: "Antigravity", client: "antigravity", code });
+  expect(b.ok).toBe(true);
+  const posted = await callGroupTool("handin_post", { member_id: a.json["member_id"], to: ["all"], body: EVIL });
+  expect(posted.ok).toBe(true);
+  return code;
+}
+
+function raw(
+  port: number,
+  path: string,
+  options: { method?: string; host?: string; headers?: Record<string, string>; body?: string } = {},
+): Promise<{ status: number; body: string; headers: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        host: "127.0.0.1",
+        port,
+        path,
+        method: options.method ?? "GET",
+        headers: { host: options.host ?? `127.0.0.1:${port}`, ...(options.headers ?? {}) },
+      },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (c: string) => (body += c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body, headers: res.headers }));
+      },
+    );
+    req.on("error", reject);
+    if (options.body) req.write(options.body);
+    req.end();
+  });
+}
+
+function portOf(v: ViewServer): number {
+  return Number(new URL(v.url.replace("<this-computer's-address>", "127.0.0.1")).port);
+}
+
+describe("handin view server", () => {
+  it("lists rooms and shows a room only with the token, escaping room text in JSON", async () => {
+    const code = await makeRoom();
+    view = await startViewServer({ port: 0, cliPath: "unused" });
+    const port = portOf(view);
+
+    expect((await raw(port, "/api/rooms")).status).toBe(401);
+    expect((await raw(port, "/api/rooms", { headers: { "x-handin-token": "nope" } })).status).toBe(401);
+
+    const list = await raw(port, "/api/rooms", { headers: { "x-handin-token": view.token } });
+    expect(list.status).toBe(200);
+    expect(list.body).not.toContain("<img");
+    const rooms = JSON.parse(list.body).rooms as Array<Record<string, unknown>>;
+    expect(rooms).toHaveLength(1);
+    expect(rooms[0]).toMatchObject({ code, topic: EVIL, ai_count: 2, active: true, closed: false });
+
+    const detail = await raw(port, `/api/rooms/${encodeURIComponent(code)}`, { headers: { "x-handin-token": view.token } });
+    const room = JSON.parse(detail.body).room;
+    expect(room.members.map((m: { name: string }) => m.name)).toEqual(["Claude", "Antigravity"]);
+    expect(room.messages[0]).toMatchObject({ from: "Claude", to: "everyone", body: EVIL });
+    expect(room.status_line).toMatch(/more AI replies/);
+  });
+
+  it("refuses requests addressed to another host name (DNS rebinding)", async () => {
+    await makeRoom();
+    view = await startViewServer({ port: 0, cliPath: "unused" });
+    const port = portOf(view);
+    expect((await raw(port, "/", { host: `evil.example:${port}` })).status).toBe(403);
+    expect(
+      (await raw(port, "/api/rooms", { host: `evil.example:${port}`, headers: { "x-handin-token": view.token } })).status,
+    ).toBe(403);
+    const page = await raw(port, "/");
+    expect(page.status).toBe(200);
+    expect(String(page.headers["content-security-policy"])).toContain("script-src 'nonce-");
+  });
+
+  it("closes a room only with the token, and wake hands back an invite for chats it cannot open", async () => {
+    const code = await makeRoom();
+    view = await startViewServer({ port: 0, cliPath: "unused" });
+    const port = portOf(view);
+    const path = `/api/rooms/${encodeURIComponent(code)}`;
+
+    expect((await raw(port, `${path}/close`, { method: "POST" })).status).toBe(401);
+    const wake = await raw(port, `${path}/wake`, {
+      method: "POST",
+      headers: { "x-handin-token": view.token, "content-type": "application/json" },
+      body: JSON.stringify({ member: "Antigravity" }),
+    });
+    expect(JSON.parse(wake.body)).toMatchObject({ ok: true, launched: false });
+    expect(JSON.parse(wake.body).invite).toContain(code);
+
+    expect((await raw(port, `${path}/close`, { method: "POST", headers: { "x-handin-token": view.token } })).status).toBe(200);
+    const after = JSON.parse((await raw(port, path, { headers: { "x-handin-token": view.token } })).body).room;
+    expect(after.closed).toBe(true);
+    expect(after.status_line).toBe("This room is closed.");
+  });
+
+  it("streams the room over server-sent events", async () => {
+    const code = await makeRoom();
+    view = await startViewServer({ port: 0, cliPath: "unused" });
+    const port = portOf(view);
+    const first = await new Promise<string>((resolve, reject) => {
+      const req = request(
+        { host: "127.0.0.1", port, path: `/api/rooms/${encodeURIComponent(code)}/stream?token=${view!.token}` },
+        (res) => {
+          res.setEncoding("utf8");
+          res.once("data", (c: string) => {
+            resolve(c);
+            req.destroy();
+          });
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    expect(first.startsWith("event: room\ndata: ")).toBe(true);
+    expect(first).not.toContain("<img");
+    expect(JSON.parse(first.slice("event: room\ndata: ".length)).messages[0].body).toBe(EVIL);
+  });
+
+  it("with --lan, the page itself needs the access key", async () => {
+    await makeRoom();
+    view = await startViewServer({ port: 0, cliPath: "unused", lan: true, bindHost: "127.0.0.1" });
+    const port = portOf(view);
+    expect((await raw(port, "/", { host: `192.168.1.20:${port}` })).status).toBe(403);
+    expect((await raw(port, `/?t=${view.token}`, { host: `192.168.1.20:${port}` })).status).toBe(200);
+  });
+});
+
+describe("handin view page", () => {
+  it("embeds the script that is tested here, has no message input, and parses", () => {
+    const html = renderViewHtml("abc123", "bm9uY2U=");
+    expect(html).toContain(`<script nonce="bm9uY2U=">${VIEW_SCRIPT}</script>`);
+    expect(html).not.toMatch(/<input|<textarea|contenteditable/i);
+    expect(VIEW_SCRIPT).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
+    expect(() => new Function(VIEW_SCRIPT)).not.toThrow();
+    expect(() => renderViewHtml('"><script>', "bm9uY2U=")).toThrow();
+  });
+
+  it("runs in a fake browser and inserts room text only as text", async () => {
+    const harness = fakeBrowser("tok123");
+    const rooms = [{ code: "#ABCD", topic: EVIL, ai_count: 2, active: true, closed: false, updated_at: 1 }];
+    const room = {
+      code: "#ABCD",
+      topic: EVIL,
+      closed: false,
+      members: [
+        { name: "Claude", client: "claude-code", active: true, last_activity: 1 },
+        { name: "Antigravity", client: "antigravity", active: false, last_activity: 1 },
+      ],
+      messages: [{ seq: 1, from: "Claude", via: null, human: false, to: "everyone", body: EVIL, attachments: ["fix.diff"], done: false, at: 0 }],
+      ai_replies_left: 5,
+      status_line: "5 more AI replies before they wait for you.",
+    };
+    harness.routes["/api/rooms"] = { ok: true, rooms };
+    harness.routes["/api/rooms/%23ABCD"] = { ok: true, room };
+    harness.routes["/api/rooms/%23ABCD/wake"] = { ok: true, launched: false, invite: "#ABCD — rejoin", message: "Paste this" };
+
+    harness.run();
+    await harness.settle();
+
+    const roomButton = harness.find((e) => e.className.split(" ").includes("room"));
+    expect(roomButton?.text()).toContain(EVIL);
+    expect(harness.byId("room-code").textContent).toBe("#ABCD");
+    const body = harness.find((e) => e.className === "msg-body");
+    expect(body?.textContent).toBe(EVIL);
+    expect(harness.find((e) => e.className === "file")?.textContent).toBe("fix.diff");
+    expect(harness.created.filter((t) => t === "input" || t === "textarea")).toEqual([]);
+    expect(harness.calls.every((c) => c.headers["x-handin-token"] === "tok123")).toBe(true);
+    expect(harness.streams[0]).toBe("/api/rooms/%23ABCD/stream?token=tok123");
+
+    // A live update over SSE replaces the timeline.
+    harness.emit("room", { ...room, messages: [...room.messages, { ...room.messages[0], seq: 2, body: "second" }] });
+    expect(harness.findAll((e) => e.className === "msg-body").map((e) => e.textContent)).toEqual([EVIL, "second"]);
+
+    // Only the idle member gets a Wake button; pressing it posts to /wake with the token.
+    const wake = harness.find((e) => e.tag === "button" && e.textContent === "Wake");
+    expect(harness.findAll((e) => e.tag === "button" && e.textContent === "Wake")).toHaveLength(1);
+    wake!.fire("click");
+    await harness.settle();
+    expect(harness.calls.at(-1)).toMatchObject({ path: "/api/rooms/%23ABCD/wake", method: "POST" });
+    expect(harness.byId("notice").hidden).toBe(false);
+  });
+});
+
+describe("wake launch", () => {
+  it("passes the prompt as its own argument or variable, never inside a shell line", () => {
+    const prompt = `#ABCD"; rm -rf ~; echo "`;
+    const win = buildWakeLaunch("win32", "node", "cli.js", prompt)!;
+    expect(win.args).toEqual(["cli.js", "claude", prompt]);
+    const mac = buildWakeLaunch("darwin", "node", "cli.js", prompt)!;
+    expect(mac.args.join(" ")).not.toContain("rm -rf");
+    expect(mac.env["HANDIN_WAKE_CMD"]).toContain(`'#ABCD"; rm -rf ~; echo "'`);
+    const linux = buildWakeLaunch("linux", "node", "cli.js", prompt)!;
+    expect(linux.args.at(-1)).toBe(prompt);
+    expect(buildWakeLaunch("aix", "node", "cli.js", prompt)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A small fake DOM: enough for the view script, and it refuses HTML parsing.
+// ---------------------------------------------------------------------------
+
+class FakeEl {
+  tag: string;
+  className = "";
+  hidden = false;
+  children: FakeEl[] = [];
+  attrs: Record<string, string> = {};
+  listeners: Record<string, Array<(ev: unknown) => void>> = {};
+  scrollTop = 0;
+  scrollHeight = 0;
+  clientHeight = 0;
+  private _text = "";
+  id: string;
+  constructor(tag: string, id = "") {
+    this.tag = tag;
+    this.id = id;
+  }
+  get textContent(): string {
+    return this.children.length ? this.children.map((c) => c.textContent).join("") : this._text;
+  }
+  set textContent(v: string) {
+    this.children = [];
+    this._text = String(v);
+  }
+  set innerHTML(_v: string) {
+    throw new Error("innerHTML must not be used");
+  }
+  text(): string {
+    return this.textContent;
+  }
+  appendChild(c: FakeEl): FakeEl {
+    this.children.push(c);
+    return c;
+  }
+  replaceChildren(...c: FakeEl[]): void {
+    this.children = c;
+    this._text = "";
+  }
+  setAttribute(k: string, v: string): void {
+    this.attrs[k] = String(v);
+  }
+  getAttribute(k: string): string | null {
+    return this.attrs[k] ?? null;
+  }
+  addEventListener(type: string, fn: (ev: unknown) => void): void {
+    (this.listeners[type] ??= []).push(fn);
+  }
+  fire(type: string): void {
+    for (const fn of this.listeners[type] ?? []) fn({ target: this });
+  }
+  walk(): FakeEl[] {
+    return [this, ...this.children.flatMap((c) => c.walk())];
+  }
+}
+
+function fakeBrowser(token: string) {
+  const ids = ["boot", "theme", "settings-btn", "settings", "rooms", "members", "close-room", "timeline", "room-code", "room-topic", "status", "main", "placeholder", "live", "notice"];
+  const byIdMap = new Map(ids.map((id) => [id, new FakeEl("div", id)]));
+  byIdMap.get("boot")!.setAttribute("data-token", token);
+  for (const mode of ["light", "dark", "auto"]) {
+    const b = new FakeEl("button");
+    b.setAttribute("data-mode", mode);
+    byIdMap.get("theme")!.appendChild(b);
+  }
+  const root = new FakeEl("html");
+  const all = () => [...byIdMap.values()].flatMap((e) => e.walk());
+  const created: string[] = [];
+  const calls: Array<{ path: string; method: string; headers: Record<string, string> }> = [];
+  const routes: Record<string, unknown> = {};
+  const streams: string[] = [];
+  const sources: Array<{ listeners: Record<string, (ev: { data: string }) => void> }> = [];
+  const document = {
+    getElementById: (id: string) => byIdMap.get(id) ?? null,
+    createElement: (tag: string) => {
+      created.push(tag);
+      return new FakeEl(tag);
+    },
+    querySelector: (sel: string) => all().find((e) => e.className.split(" ").includes(sel.replace(/^\./, ""))) ?? null,
+    documentElement: root,
+  };
+  const fetch = (path: string, opts: { method?: string; headers: Record<string, string> }) => {
+    calls.push({ path, method: opts.method ?? "GET", headers: opts.headers });
+    return Promise.resolve({ json: () => Promise.resolve(routes[path] ?? { ok: false }) });
+  };
+  class EventSource {
+    listeners: Record<string, (ev: { data: string }) => void> = {};
+    onerror: (() => void) | null = null;
+    constructor(url: string) {
+      streams.push(url);
+      sources.push(this);
+    }
+    addEventListener(type: string, fn: (ev: { data: string }) => void) {
+      this.listeners[type] = fn;
+    }
+    close() {}
+  }
+  const window = { matchMedia: () => ({ matches: false }), confirm: () => true };
+  const storage = new Map<string, string>();
+  const localStorage = { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v) };
+  return {
+    routes,
+    calls,
+    created,
+    streams,
+    byId: (id: string) => byIdMap.get(id)!,
+    find: (pred: (e: FakeEl) => boolean) => all().find(pred),
+    findAll: (pred: (e: FakeEl) => boolean) => all().filter(pred),
+    emit: (type: string, data: unknown) => sources.at(-1)!.listeners[type]!({ data: JSON.stringify(data) }),
+    run: () =>
+      new Function("document", "window", "fetch", "EventSource", "localStorage", "navigator", "setInterval", VIEW_SCRIPT)(
+        document,
+        window,
+        fetch,
+        EventSource,
+        localStorage,
+        {},
+        () => 0,
+      ),
+    settle: async () => {
+      for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+    },
+  };
+}

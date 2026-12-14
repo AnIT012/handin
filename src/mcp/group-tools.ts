@@ -136,9 +136,14 @@ export function memberNameProblem(name: string, humanLabel: string): string | nu
   if (!/^[\p{L}\p{N}](?:[\p{L}\p{N} .-]*[\p{L}\p{N}])?$/u.test(n) || /\s{2,}/.test(n)) {
     return "Use a plain name made of letters, numbers, spaces, dots or dashes.";
   }
-  // Mixing Latin with look-alike scripts (e.g. a Cyrillic "о" in "You") is how names get faked.
-  if (/\p{Script=Latin}/u.test(n) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(n)) {
-    return "Use letters from one alphabet only.";
+  // Invisible letters (default-ignorable code points, Hangul fillers) can make two names look identical.
+  if (/[\p{Default_Ignorable_Code_Point}\u115F\u1160\u3164\uFFA0]/u.test(n)) {
+    return "Use a plain name made of letters, numbers, spaces, dots or dashes.";
+  }
+  // Latin may be mixed with CJK (e.g. "Claude日本"), but not with other alphabets: a Cyrillic "о" in "You" is how names get faked.
+  if (/\p{Script=Latin}/u.test(n)) {
+    const others = n.replace(/[\p{Script=Latin}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{N} .-]/gu, "");
+    if (others.length > 0) return "Use letters from one alphabet only.";
   }
   const lower = n.toLowerCase();
   const label = normalizeMemberName(humanLabel).toLowerCase();

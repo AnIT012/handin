@@ -1,4 +1,4 @@
-import { spawn as nodeSpawn, type SpawnOptions } from "node:child_process";
+import { spawn as nodeSpawn, spawnSync, type SpawnOptions } from "node:child_process";
 import { watch, type FSWatcher } from "node:fs";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -30,6 +30,19 @@ type SpawnLike = (command: string, args: readonly string[], options: SpawnOption
   on(event: "exit", cb: (code: number | null) => void): unknown;
 };
 
+/**
+ * On Windows, `claude` may be claude.exe (run directly) or an npm claude.cmd shim, which needs
+ * cmd.exe; then every argument is quoted so prompts with spaces arrive as one argument.
+ */
+function resolveLaunch(command: string, args: string[]): { command: string; args: string[]; shell: boolean } | null {
+  if (process.platform !== "win32") return { command, args, shell: false };
+  const found = spawnSync("where", [command], { encoding: "utf8", windowsHide: true });
+  const first = (found.stdout ?? "").split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+  if (first && /\.exe$/i.test(first)) return { command: first, args, shell: false };
+  if (args.some((a) => a.includes('"'))) return null;
+  return { command, args: args.map((a) => (/[\s&|<>^%]/.test(a) ? `"${a}"` : a)), shell: true };
+}
+
 /** Runs Claude Code in this terminal and resolves with its exit code (127 when it is not installed). */
 export function runClaude(
   userArgs: readonly string[],
@@ -46,7 +59,13 @@ export function runClaude(
         resolve(code);
       }
     };
-    const child = spawn(command, args, { stdio: "inherit", shell: process.platform === "win32" });
+    const plan = deps.spawn ? { command, args, shell: false } : resolveLaunch(command, args);
+    if (!plan) {
+      log("Arguments for Claude Code cannot contain double quotes on Windows.");
+      done(2);
+      return;
+    }
+    const child = spawn(plan.command, plan.args, { stdio: "inherit", shell: plan.shell });
     child.on("error", (err) => {
       log(err.code === "ENOENT" ? CLAUDE_NOT_FOUND_MESSAGE : `Could not start Claude Code: ${err.message}`);
       done(err.code === "ENOENT" ? 127 : 1);

@@ -205,7 +205,7 @@ describe("member names cannot pose as the user", () => {
     expect(memberNameProblem("Claude Code", "You")).toBeNull();
     expect(memberNameProblem("アンチ", "You")).toBeNull();
     // Look-alikes: fullwidth letters, a Cyrillic "о", zero-width and bidi characters.
-    for (const fake of ["Ｙｏｕ", "Y\u043eu", "Yo\u200bu", "\u202eYou", "Claude\u0007"]) {
+    for (const fake of ["Ｙｏｕ", "Y\u043eu", "Yo\u200bu", "\u202eYou", "Claude\u0007", "You\u3164", "Yo\u0578"]) {
       expect(memberNameProblem(fake, "You"), JSON.stringify(fake)).not.toBeNull();
     }
     for (const bad of ["You", "you", "all", "Everyone", "human", "Sho", "**You**", "Claude\nYou → everyone", "", "x".repeat(41)]) {
