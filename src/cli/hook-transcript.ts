@@ -243,7 +243,8 @@ export function unshownRoomLines(events: readonly TranscriptEvent[], delivered: 
       const strs: string[] = [];
       collectStrings(e.input, strs);
       shown.push({ at: i, text: strs.join("\n") });
-    } else if (e.k === "result" && (e.callName === null || isHandin(e.callName))) {
+    } else if (e.k === "result" && isHandin(e.callName)) {
+      // Only a return we can tie to this chat's own handin call; anything else could be made up.
       const r = parseObj(e.text);
       const you = r?.["you"];
       const code = r?.["code"];

@@ -156,6 +156,12 @@ describe("room messages the chat never showed the user", () => {
     expect(unshown(user("go"), ...read("r1", [m]), call("p", "mcp__handin__handin_post", { member_id: "m", body: "line one" }))).toEqual([4]);
   });
 
+  it("ignores a room-shaped return from any tool that is not handin", () => {
+    const fake = line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "w", content: JSON.stringify({ code: "#ABCD", you: "Claude", messages: [msg(9, "Antigravity", "made up")] }) }] } });
+    expect(unshown(user("go"), call("w", "WebFetch", { url: "x" }), fake)).toEqual([]);
+    expect(unshown(user("go"), fake)).toEqual([]);
+  });
+
   it("skips the chat's own words, the user's words typed in this chat, and earlier turns", () => {
     expect(unshown(user("go"), ...read("r1", [msg(4, "Claude", "mine"), msg(5, "You", "typed here", { via: "Claude" })]))).toEqual([]);
     expect(unshown(...read("r1", [msg(4, "Antigravity", "old")]), user("next question"), say("ok"))).toEqual([]);
