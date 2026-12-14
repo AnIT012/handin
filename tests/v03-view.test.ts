@@ -83,7 +83,8 @@ describe("handin view server", () => {
     expect(list.body).not.toContain("<img");
     const rooms = JSON.parse(list.body).rooms as Array<Record<string, unknown>>;
     expect(rooms).toHaveLength(1);
-    expect(rooms[0]).toMatchObject({ code, topic: EVIL, ai_count: 2, active: true, closed: false });
+    expect(rooms[0]).toMatchObject({ code, topic: EVIL, ai_count: 2, active: true, closed: false, waiting_for_you: false });
+    expect(rooms[0].names).toEqual(["Claude", "Antigravity"]);
 
     const detail = await raw(port, `/api/rooms/${encodeURIComponent(code)}`, { headers: { "x-handin-token": view.token } });
     const room = JSON.parse(detail.body).room;
@@ -254,6 +255,49 @@ describe("handin view page", () => {
   });
 });
 
+describe("view page language and turn line", () => {
+  const room = {
+    code: "#ABCD",
+    topic: "login",
+    closed: false,
+    members: [
+      { name: "Claude", client: "claude-code", project: null, chat_title: null, active: true, last_activity: 1 },
+      { name: "Antigravity", client: "antigravity", project: null, chat_title: null, active: false, last_activity: 1 },
+    ],
+    messages: [{ seq: 1, from: "You", via: "Claude", human: true, to: "everyone", body: "fix it", attachments: [], done: false, at: 0 }],
+    ai_replies_left: 0,
+    status_line: "The AIs are waiting for you to say something.",
+  };
+  const rooms = [
+    { code: "#ABCD", topic: "login", ai_count: 2, active: true, closed: false, updated_at: 1, who: "", names: ["Claude", "Antigravity"], waiting_for_you: true },
+    { code: "#OLD1", topic: "old", ai_count: 1, active: false, closed: true, updated_at: 1, who: "", names: ["Claude"], waiting_for_you: false },
+  ];
+
+  it("speaks Japanese when the browser is Japanese, and says it is your turn", async () => {
+    const harness = fakeBrowser("tok123", { language: "ja-JP" });
+    harness.routes["/api/rooms"] = { ok: true, rooms };
+    harness.routes["/api/rooms/%23ABCD"] = { ok: true, room };
+    harness.run();
+    await harness.settle();
+    expect(harness.find((e) => e.tag === "button" && e.textContent === "\u547c\u3073\u623b\u3059")).toBeTruthy();
+    expect(harness.find((e) => e.className === "msg-from")?.textContent).toBe("\u3042\u306a\u305f");
+    expect(harness.find((e) => e.className === "msg-via")?.textContent).toBe("Claude \u306e\u30c1\u30e3\u30c3\u30c8\u304b\u3089");
+    expect(harness.find((e) => e.className === "turn now")?.textContent).toBe("\u3042\u306a\u305f\u306e\u756a\u3067\u3059");
+    expect(harness.findAll((e) => e.className === "sec").map((e) => e.textContent)).toEqual(["\u52d5\u3044\u3066\u3044\u308b\u90e8\u5c4b", "\u524d\u306e\u90e8\u5c4b"]);
+    expect(harness.find((e) => e.className.split(" ").includes("wait"))?.text()).toContain("\u3042\u306a\u305f\u306e\u756a\u3067\u3059");
+  });
+
+  it("stays in English otherwise and counts the replies left", async () => {
+    const harness = fakeBrowser("tok123");
+    harness.routes["/api/rooms"] = { ok: true, rooms };
+    harness.routes["/api/rooms/%23ABCD"] = { ok: true, room: { ...room, ai_replies_left: 4 } };
+    harness.run();
+    await harness.settle();
+    expect(harness.find((e) => e.className === "turn")?.textContent).toBe("4 more replies before your turn");
+    expect(harness.find((e) => e.className === "msg-from")?.textContent).toBe("You");
+  });
+});
+
 describe("wake launch", () => {
   it("passes the prompt as its own argument or variable, never inside a shell line", () => {
     const prompt = `#ABCD"; rm -rf ~; echo "`;
@@ -326,7 +370,7 @@ class FakeEl {
   }
 }
 
-function fakeBrowser(token: string) {
+function fakeBrowser(token: string, nav: Record<string, unknown> = {}) {
   const ids = ["boot", "theme", "settings-btn", "settings", "rooms", "members", "close-room", "timeline", "room-code", "room-topic", "status", "main", "placeholder", "live", "notice"];
   const byIdMap = new Map(ids.map((id) => [id, new FakeEl("div", id)]));
   byIdMap.get("boot")!.setAttribute("data-token", token);
@@ -386,7 +430,7 @@ function fakeBrowser(token: string) {
         fetch,
         EventSource,
         localStorage,
-        {},
+        nav,
         () => 0,
       ),
     settle: async () => {
