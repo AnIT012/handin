@@ -1,0 +1,277 @@
+import { open, stat } from "node:fs/promises";
+
+/**
+ * Reading a chat's own transcript for the Stop hook, in the two layouts we know:
+ *
+ * - Claude Code: one JSON object per line. The role is `type` ("user" / "assistant") or
+ *   `message.role` (request-log lines). Content blocks are `text`, `tool_use` {id, name, input}
+ *   and `tool_result` {tool_use_id, content}.
+ * - Antigravity: one JSON object per line with `type` PLANNER_RESPONSE (`content`, `tool_calls`
+ *   [{name, args}]), GENERIC (a tool's return, `content`), USER_INPUT and SYSTEM_MESSAGE.
+ *
+ * Both are flattened into the same small list of events. Only structure is trusted: text inside
+ * messages is never searched for ids.
+ */
+export type TranscriptLayout = "claude-code" | "antigravity";
+
+export type TranscriptEvent =
+  | { k: "user" }
+  | { k: "call"; name: string; input: Record<string, unknown>; id: string | null }
+  | { k: "result"; callName: string | null; text: string }
+  | { k: "say"; text: string };
+
+const TAIL_BYTES = 4 * 1024 * 1024;
+export const MEMBER_ID_RE = /^mb_[0-9A-Z]{4}_[0-9A-Z]{20,32}$/;
+const HANDIN_TOOL_RE = /(?:^|__)(handin_(?:join|read|post|leave))$/;
+
+/** The tail of the transcript file, or undefined when it cannot be read. */
+export async function readTranscriptTail(path: string): Promise<string | undefined> {
+  let size: number;
+  try {
+    size = (await stat(path)).size;
+  } catch {
+    return undefined;
+  }
+  const start = Math.max(0, size - TAIL_BYTES);
+  const fh = await open(path, "r");
+  try {
+    const buf = Buffer.alloc(size - start);
+    await fh.read(buf, 0, buf.length, start);
+    return buf.toString("utf8");
+  } finally {
+    await fh.close();
+  }
+}
+
+function obj(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+function parseObj(v: unknown): Record<string, unknown> | null {
+  if (typeof v !== "string") return obj(v);
+  try {
+    return obj(JSON.parse(v));
+  } catch {
+    return null;
+  }
+}
+
+/** The handin tool a call is, or null. Antigravity may call it through a generic MCP tool. */
+export function handinToolOf(name: string, input: Record<string, unknown>): string | null {
+  const direct = HANDIN_TOOL_RE.exec(name);
+  if (direct) return direct[1]!;
+  for (const v of Object.values(input)) {
+    if (typeof v === "string") {
+      const m = HANDIN_TOOL_RE.exec(v.trim());
+      if (m) return m[1]!;
+    }
+  }
+  return null;
+}
+
+/** The arguments a handin call was given (Antigravity's generic MCP tool nests them). */
+function handinArgs(input: Record<string, unknown>): Record<string, unknown> {
+  return parseObj(input["Arguments"]) ?? parseObj(input["arguments"]) ?? input;
+}
+
+function blockText(c: unknown): string {
+  if (typeof c === "string") return c;
+  if (Array.isArray(c)) return c.map((p) => (typeof obj(p)?.["text"] === "string" ? (obj(p)!["text"] as string) : "")).join("");
+  return "";
+}
+
+function claudeEvents(lines: Array<Record<string, unknown>>): TranscriptEvent[] {
+  const out: TranscriptEvent[] = [];
+  const callNames = new Map<string, string>();
+  const seenCalls = new Set<string>();
+  const seenResults = new Set<string>();
+  for (const entry of lines) {
+    const message = obj(entry["message"]);
+    if (!message) continue;
+    const role = entry["type"] === "user" || entry["type"] === "assistant" ? entry["type"] : message["role"];
+    const content = message["content"];
+    if (role === "user") {
+      const blocks = Array.isArray(content) ? content.map(obj).filter((b): b is Record<string, unknown> => b !== null) : [];
+      const results = blocks.filter((b) => b["type"] === "tool_result");
+      if (results.length === 0) {
+        out.push({ k: "user" });
+        continue;
+      }
+      for (const b of results) {
+        const id = typeof b["tool_use_id"] === "string" ? b["tool_use_id"] : "";
+        if (id && seenResults.has(id)) continue; // the same result logged twice
+        if (id) seenResults.add(id);
+        out.push({ k: "result", callName: callNames.get(id) ?? null, text: blockText(b["content"]) });
+      }
+    } else if (role === "assistant" && Array.isArray(content)) {
+      for (const raw of content) {
+        const b = obj(raw);
+        if (!b) continue;
+        if (b["type"] === "text" && typeof b["text"] === "string") out.push({ k: "say", text: b["text"] });
+        if (b["type"] === "tool_use" && typeof b["name"] === "string") {
+          const id = typeof b["id"] === "string" ? b["id"] : null;
+          if (id && seenCalls.has(id)) continue;
+          if (id) seenCalls.add(id);
+          const input = obj(b["input"]) ?? {};
+          const tool = handinToolOf(b["name"], input);
+          if (id) callNames.set(id, tool ?? b["name"]);
+          out.push({ k: "call", name: tool ?? b["name"], input: tool ? handinArgs(input) : input, id });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function antigravityEvents(lines: Array<Record<string, unknown>>): TranscriptEvent[] {
+  const out: TranscriptEvent[] = [];
+  let lastCalls: string[] = [];
+  for (const entry of lines) {
+    const type = entry["type"];
+    if (type === "USER_INPUT") {
+      out.push({ k: "user" });
+    } else if (type === "PLANNER_RESPONSE") {
+      const calls = Array.isArray(entry["tool_calls"]) ? entry["tool_calls"].map(obj).filter((c): c is Record<string, unknown> => c !== null) : [];
+      if (typeof entry["content"] === "string" && entry["content"].trim()) out.push({ k: "say", text: entry["content"] });
+      lastCalls = [];
+      for (const c of calls) {
+        if (typeof c["name"] !== "string") continue;
+        const input = parseObj(c["args"]) ?? {};
+        const tool = handinToolOf(c["name"], input);
+        lastCalls.push(tool ?? c["name"]);
+        out.push({ k: "call", name: tool ?? c["name"], input: tool ? handinArgs(input) : input, id: null });
+      }
+    } else if (type === "GENERIC") {
+      // Returns follow their calls in order; with several calls in one step we cannot tell which.
+      out.push({ k: "result", callName: lastCalls.length === 1 ? lastCalls[0]! : null, text: blockText(entry["content"]) });
+      lastCalls = lastCalls.slice(1);
+    }
+  }
+  return out;
+}
+
+export function transcriptEvents(text: string, layout: TranscriptLayout): TranscriptEvent[] {
+  const lines: Array<Record<string, unknown>> = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const v = obj(JSON.parse(line));
+      if (v) lines.push(v);
+    } catch {
+      // the tail may start mid-line
+    }
+  }
+  return layout === "claude-code" ? claudeEvents(lines) : antigravityEvents(lines);
+}
+
+const isHandin = (name: string | null): boolean => name !== null && /^handin_(?:join|read|post|leave)$/.test(name);
+
+/**
+ * member_ids this chat itself used, in order: the `member_id` argument of its own handin calls,
+ * and the `member_id` its handin_join calls returned.
+ */
+export function memberIdsFromEvents(events: readonly TranscriptEvent[]): string[] {
+  const out: string[] = [];
+  for (const e of events) {
+    if (e.k === "call" && isHandin(e.name)) {
+      const id = e.input["member_id"];
+      if (typeof id === "string" && MEMBER_ID_RE.test(id)) out.push(id);
+    } else if (e.k === "result" && e.callName === "handin_join") {
+      const id = parseObj(e.text)?.["member_id"];
+      if (typeof id === "string" && MEMBER_ID_RE.test(id)) out.push(id);
+    }
+  }
+  return out;
+}
+
+export function memberIdsFromTranscript(text: string, layout: TranscriptLayout = "claude-code"): string[] {
+  return memberIdsFromEvents(transcriptEvents(text, layout));
+}
+
+export interface RoomLine {
+  code: string;
+  seq: number;
+  from: string;
+  to: string[];
+  body: string;
+  attachments: string[];
+}
+
+/** Text compared loosely: quotes, markdown marks, entities and all spacing do not matter. */
+function loose(s: string): string {
+  return s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/[*_`#>\\|]/g, "")
+    .replace(/\s+/g, "");
+}
+
+function wasShown(line: RoomLine, shownLoose: string): boolean {
+  const parts = line.body
+    .split(/\r?\n/)
+    .map(loose)
+    .filter((p) => p.length >= 2);
+  return parts.every((p) => shownLoose.includes(p));
+}
+
+function collectStrings(v: unknown, out: string[]): void {
+  if (typeof v === "string") out.push(v);
+  else if (Array.isArray(v)) v.forEach((x) => collectStrings(x, out));
+  else if (v && typeof v === "object") Object.values(v).forEach((x) => collectStrings(x, out));
+}
+
+/**
+ * Room messages from others that this chat received in its current turn (from its handin tool
+ * results, plus `delivered`, the ones a wake-up carried) but never put in front of the user:
+ * not in its replies, nor in what it sent through another tool. The turn starts at the last
+ * message from the user's side.
+ */
+export function unshownRoomLines(events: readonly TranscriptEvent[], delivered: readonly RoomLine[] = []): RoomLine[] {
+  let start = 0;
+  events.forEach((e, i) => {
+    if (e.k === "user") start = i + 1;
+  });
+  const received: Array<{ at: number; line: RoomLine }> = delivered.map((line) => ({ at: start - 1, line }));
+  const shown: Array<{ at: number; text: string }> = [];
+  for (let i = start; i < events.length; i++) {
+    const e = events[i]!;
+    if (e.k === "say") shown.push({ at: i, text: e.text });
+    else if (e.k === "call" && !isHandin(e.name)) {
+      const strs: string[] = [];
+      collectStrings(e.input, strs);
+      shown.push({ at: i, text: strs.join("\n") });
+    } else if (e.k === "result" && (e.callName === null || isHandin(e.callName))) {
+      const r = parseObj(e.text);
+      const you = r?.["you"];
+      const code = r?.["code"];
+      const msgs = r?.["messages"];
+      if (typeof you !== "string" || typeof code !== "string" || !Array.isArray(msgs)) continue;
+      for (const raw of msgs) {
+        const m = obj(raw);
+        if (!m || typeof m["body"] !== "string" || typeof m["seq"] !== "number") continue;
+        if (m["from"] === you || m["via"] === you) continue; // its own words, or the user's words typed in this chat
+        received.push({
+          at: i,
+          line: {
+            code,
+            seq: m["seq"],
+            from: String(m["from"] ?? ""),
+            to: Array.isArray(m["to"]) ? m["to"].map(String) : [],
+            body: m["body"],
+            attachments: Array.isArray(m["attachments"]) ? m["attachments"].map(String) : [],
+          },
+        });
+      }
+    }
+  }
+  const missing = new Map<string, RoomLine>();
+  for (const { at, line } of received) {
+    const after = loose(shown.filter((s) => s.at > at).map((s) => s.text).join("\n"));
+    if (!wasShown(line, after)) missing.set(`${line.code}:${line.seq}`, line);
+    else missing.delete(`${line.code}:${line.seq}`);
+  }
+  return [...missing.values()].sort((a, b) => (a.code === b.code ? a.seq - b.seq : a.code.localeCompare(b.code)));
+}

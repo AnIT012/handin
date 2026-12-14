@@ -21,9 +21,22 @@ export interface SeatBinding {
   at: number;
 }
 
+/** What the hook last did for a chat: the newest message it woke the chat for, and so on. */
+export interface WakeRecord {
+  member_id: string;
+  /** Newest room seq this chat was woken for. Not woken again for the same messages. */
+  seq: number;
+  /** Seqs a wake-up carried, to check once that the chat showed them to the user. */
+  delivered: number[];
+  /** The unshown messages the hook already asked about once, so it never asks twice. */
+  nag: string | null;
+  at: number;
+}
+
 interface SeatsDoc {
   pending: PendingSeat[];
   bindings: Record<string, SeatBinding>;
+  wakes: Record<string, WakeRecord>;
 }
 
 const MAX_PENDING = 50;
@@ -39,9 +52,10 @@ async function readSeats(): Promise<SeatsDoc> {
     return {
       pending: Array.isArray(doc.pending) ? doc.pending : [],
       bindings: doc.bindings && typeof doc.bindings === "object" ? doc.bindings : {},
+      wakes: doc.wakes && typeof doc.wakes === "object" ? doc.wakes : {},
     };
   } catch {
-    return { pending: [], bindings: {} };
+    return { pending: [], bindings: {}, wakes: {} };
   }
 }
 
@@ -51,7 +65,10 @@ async function writeSeats(doc: SeatsDoc): Promise<void> {
   const bindings = Object.entries(doc.bindings)
     .sort((a, b) => b[1].at - a[1].at)
     .slice(0, MAX_BINDINGS);
-  const out: SeatsDoc = { pending: doc.pending.slice(-MAX_PENDING), bindings: Object.fromEntries(bindings) };
+  const wakes = Object.entries(doc.wakes)
+    .sort((a, b) => b[1].at - a[1].at)
+    .slice(0, MAX_BINDINGS);
+  const out: SeatsDoc = { pending: doc.pending.slice(-MAX_PENDING), bindings: Object.fromEntries(bindings), wakes: Object.fromEntries(wakes) };
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   await writeFile(tmp, JSON.stringify(out, null, 2) + "\n", "utf8");
   await rename(tmp, file);
@@ -104,4 +121,16 @@ export async function unclaimedPendingSeats(
     .filter((p) => p.client.trim().toLowerCase() === want && nowMs - p.at <= maxAgeMs && !claimed.has(p.member_id))
     .filter((p) => !cwd || sameDir(p.cwd, cwd))
     .sort((a, b) => b.at - a.at);
+}
+
+/** The hook's record for this chat in this seat, or null. */
+export async function readWake(chatKey: string, memberId: string): Promise<WakeRecord | null> {
+  const w = (await readSeats()).wakes[chatKey];
+  return w && w.member_id === memberId ? w : null;
+}
+
+export async function writeWake(chatKey: string, record: WakeRecord): Promise<void> {
+  const doc = await readSeats();
+  doc.wakes[chatKey] = record;
+  await writeSeats(doc);
 }
