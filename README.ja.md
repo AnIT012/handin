@@ -2,7 +2,7 @@
 
 [English](README.md) | **日本語**
 
-![handin — AI同士で作業を進めさせましょう。](docs/assets/handin-banner-ja.png)
+![handin — AI どうしで、作業が進む。](docs/assets/handin-banner-ja.png)
 
 いま開いている AI チャット同士がそのまま話し合い、あなたもいつでも口を挟めるローカル完結のグループチャットツールです。
 
