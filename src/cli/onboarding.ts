@@ -7,11 +7,11 @@ const END_MARKER = "<!-- handin:end -->";
 export function buildAgentsMdSnippet(roomName: string): string {
   return [
     START_MARKER,
-    `## handin Pair Protocol (${roomName})`,
+    `## handin Group Chat Protocol (${roomName})`,
     "",
-    "- When asked to work together with another AI again without a `#CODE`, call `handin_sessions` first and ask whether to resume the previous `#CODE` session (with preserved memory) or start a new one (`new_session=true`).",
-    "- To collaborate back-and-forth until a completion criterion is met, call `handin_start(mode=\"relay\", role_split, done_criteria)`, show the `#CODE` to the user, and call `handin_pickup(code, wait_ms=120000)`. To hand off 1-way and save token quota, pass `mode=\"handoff\"` and end your turn immediately.",
-    "- When the user gives a `#CODE` (e.g. `#K7M4`), call `handin_pickup(code)` immediately. Every time a partner message arrives, first print `<Partner>: 「...」ときました。<次の作業>を進めます。` in chat, do your work, and call `handin_reply` (`done=true` once `done_criteria` is satisfied). Never attach `.env` or secrets.",
+    "- When asked to work with another AI again without a `#CODE`, call `handin_rooms` first and ask whether to resume a saved `#CODE` room (with preserved memory) or open a new room.",
+    "- Call `handin_join` to create or join a room, keep the returned `member_id`, and pass `member_id` on every `handin_read`, `handin_post`, and `handin_leave` call.",
+    "- Always paste the returned `display` text verbatim (unshortened) into your chat so the user can follow the full conversation in every window. Relay user messages meant for the room with `handin_post(author=\"human\")`. Never attach `.env` or secret keys.",
     END_MARKER,
   ].join("\n");
 }

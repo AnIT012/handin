@@ -31,8 +31,9 @@ describe("1-command zero-browser onboarding helpers", () => {
 
     const content1 = await readFile(agentsPath, "utf8");
     expect(content1).toContain("Existing custom rule.");
-    expect(content1).toContain("## handin Pair Protocol (my-app)");
-    expect(content1).toContain("handin_sessions");
+    expect(content1).toContain("## handin Group Chat Protocol (my-app)");
+    expect(content1).toContain("handin_rooms");
+    expect(content1).toContain("handin_join");
 
     const second = await upsertAgentsMdSnippet(dir, "my-app");
     expect(second.updated).toBe(false);
