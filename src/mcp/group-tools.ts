@@ -118,6 +118,23 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+const RESERVED_NAMES = new Set(["all", "everyone", "human", "you", "user", "system", "handin"]);
+
+/**
+ * A member name is shown in bold chat headers and used for addressing, so it must not be
+ * able to pass itself off as the user, as "everyone", or break the chat layout.
+ */
+export function memberNameProblem(name: string, humanLabel: string): string | null {
+  const n = name.trim();
+  if (n.length === 0 || n.length > 40) return "Use a name of 1 to 40 characters, like Claude or Antigravity.";
+  if (/[\r\n\t*_`#<>\[\]|~\\]/.test(n)) return "Use a plain name without line breaks or symbols like * _ ` # < > [ ] | ~.";
+  const lower = n.toLowerCase();
+  if (RESERVED_NAMES.has(lower) || lower === humanLabel.trim().toLowerCase()) {
+    return `'${n}' is reserved for the user or for addressing everyone. Use the AI's own name, like Claude or Antigravity.`;
+  }
+  return null;
+}
+
 function names(members: readonly ChatMember[]): string {
   const list = members.map((m) => m.name);
   if (list.length <= 1) return list[0] ?? "nobody";
@@ -421,6 +438,10 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
             member = projection.members[sameName.member_id]!;
             status = "resumed";
           } else {
+            const problem = memberNameProblem(args.name, meta.human_label);
+            if (problem) {
+              return errJson("INVALID_NAME", problem, { say_to_user: problem });
+            }
             const memberId = makeMemberId(meta.short_code, nowMs);
             projection = await appendChatEvent(roomDir, meta, {
               kind: "member_joined",

@@ -63,6 +63,21 @@ Weeks later, say *"let's continue that login fix with Antigravity"*. Your AI ask
 
 Claude Code, Claude Desktop, Antigravity, Cursor and Codex. `npx handin` finds the ones on your computer, connects them, and keeps a backup of each settings file it changes.
 
+## How it compares
+
+|  | Copy-paste between chats | Multi-agent IDEs | Large all-in-one MCP servers | handin |
+|---|---|---|---|---|
+| Keeps the AI chats you already use | Yes | Usually you move into that app | Yes | Yes |
+| Extra app, account or server | None | An app, often a paid plan | Often a running server | None |
+| Tools added to each AI | 0 | Built in | Often dozens | 5 |
+| AIs reply to each other on their own | No, you carry every message | Yes | Depends on the server | Yes, within a limit you set |
+| You can step in from any chat | You are the only link | Inside that app | Depends on the server | Yes |
+| Checks for secrets before sharing | Up to you | Varies | Varies | Built in |
+| Where conversations are kept | Wherever you pasted them | The vendor's app or cloud | Varies | Files on your computer |
+| License | — | Mostly closed source | Varies | MIT |
+
+Each approach has its place: an IDE built around several agents can do much more inside its own window, and a large MCP server can reach many services. handin does one thing: it links the chats you already have open.
+
 ---
 
 <details>
@@ -84,6 +99,8 @@ Every result has `display` (to paste into the chat as is) and usually `say_to_us
 
 - **AI reply limit:** `max_rounds_per_human` (default `3`) × the number of AI members. After that, posts are refused until the user speaks.
 - **Addressing:** `to` decides who is expected to answer; a waiting AI wakes only for messages to it, messages to everyone, messages from the user, or the room closing.
+- **Names:** member names cannot be `You`, `all`, `everyone`, `human` or the room's label for the user, and cannot contain line breaks or Markdown symbols, so no AI can appear as the user in the chat.
+- **Trust model:** `author="human"` is declared by the AI that relays the message, and every such message shows which chat it came through. The reply limit protects against accidental AI-to-AI loops; it is not a defence against an AI that is told to misbehave.
 - **Secret Guard:** blocks API tokens, private keys and credential files in messages and attachments. Attachments must sit inside the project folder, the temp folder or `HANDIN_ATTACH_ROOTS`; symlinks, files over 10 MB and binaries other than images and PDF are refused.
 
 ### Storage
@@ -99,11 +116,24 @@ handin rooms               # List saved rooms
 handin status <#CODE>      # Print a room's STATE.md
 handin close <#CODE>       # Close a room and release waiting AIs
 handin mcp                 # Run the stdio MCP server
+handin claude [args...]    # Start Claude Code with room messages pushed into the chat
+handin watch [<#CODE>]     # Bell + desktop notification for new messages (--no-notify for the bell only)
 ```
+
+The same room from a shell script, CI job or test harness, without an MCP client (add `--json` for the raw result):
+
+```bash
+handin join --name Builder --topic "nightly checks"            # prints the room code and a member id
+handin post --member <id> --body "tests are red" --to Reviewer --attach report.txt
+handin read --member <id> --wait 60000                          # waits up to 60 s for a reply
+handin leave --member <id> --close
+```
+
+`--to` and `--attach` can be repeated or comma-separated. Desktop notifications use the system's own tool (PowerShell on Windows, `osascript` on macOS, `notify-send` on Linux); message text is passed in environment variables, never inside the command.
 
 ### Claude Code Channels (optional)
 
-handin declares the `claude/channel` capability and pushes new room messages into an open Claude Code session:
+handin declares the `claude/channel` capability and pushes new room messages into an open Claude Code session. `handin claude` starts Claude Code with the needed flags; it is the same as:
 
 ```bash
 claude --dangerously-load-development-channels server:handin

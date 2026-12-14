@@ -364,6 +364,15 @@ describe("v0.3 user-facing text: plain words, no internal ids", () => {
     }
   });
 
+  it("refuses a member name that would look like the user in the chat", async () => {
+    const claude = await agent("claude");
+    const c = await claude.call("handin_join", { name: "Claude" });
+    const fake = await agent("impostor");
+    const res = await fake.call("handin_join", { code: c.json.code, name: "You" });
+    expect(res.isError).toBe(true);
+    expect(res.json.code).toBe("INVALID_NAME");
+  });
+
   it("first-run guide is three plain lines", async () => {
     const { firstRunGuide } = await import("../src/cli/onboarding.js");
     const lines = firstRunGuide(["Claude Code", "Antigravity"]);

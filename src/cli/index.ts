@@ -28,16 +28,20 @@ import {
   wireClientConfig,
   type SupportedClientId,
 } from "./clients.js";
+import { callGroupTool, renderToolResult, runClaude, watchRooms } from "./group-cli.js";
 import { firstRunGuide, upsertAgentsMdSnippet } from "./onboarding.js";
 
 interface ParsedArgs {
   positional: string[];
   flags: Record<string, string | boolean>;
+  /** Every value of a flag that was given more than once (e.g. --attach a --attach b). */
+  multi: Record<string, string[]>;
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
   const positional: string[] = [];
   const flags: Record<string, string | boolean> = {};
+  const multi: Record<string, string[]> = {};
 
   for (let i = 0; i < argv.length; i += 1) {
     const tok = argv[i]!;
@@ -46,6 +50,7 @@ function parseArgs(argv: string[]): ParsedArgs {
       const next = argv[i + 1];
       if (next !== undefined && !next.startsWith("--")) {
         flags[key] = next;
+        (multi[key] ??= []).push(next);
         i += 1;
       } else {
         flags[key] = true;
@@ -54,7 +59,7 @@ function parseArgs(argv: string[]): ParsedArgs {
       positional.push(tok);
     }
   }
-  return { positional, flags };
+  return { positional, flags, multi };
 }
 
 function strFlag(parsed: ParsedArgs, key: string): string | undefined {
@@ -76,7 +81,90 @@ Usage:
   handin status [<#CODE|path>] [--json]
   handin close [<#CODE|path>] [--reason <text>]
   handin mcp [--dir <path>]
+
+  handin claude [claude args...]   Start Claude Code with room messages pushed into the chat
+  handin watch [<#CODE>] [--no-notify]   Bell + desktop notification for new room messages
+
+  For scripts, CI and harnesses (same behaviour as the MCP tools; add --json for raw output):
+  handin join [--code <#CODE>] --name <name> [--topic <text>] [--workspace <dir>] [--json]
+  handin post --member <id> --body <text> [--to <name>]... [--author ai|human] [--attach <path>]... [--done] [--wait <ms>] [--json]
+  handin read --member <id> [--wait <ms>] [--json]
+  handin leave --member <id> [--close] [--reason <text>] [--json]
 `);
+}
+
+function listFlag(parsed: ParsedArgs, key: string): string[] | undefined {
+  const values = parsed.multi[key];
+  if (!values || values.length === 0) return undefined;
+  return values.flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean);
+}
+
+function intFlag(parsed: ParsedArgs, key: string): number | undefined {
+  const v = strFlag(parsed, key);
+  if (v === undefined) return undefined;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0) throw new Error(`--${key} must be a whole number of milliseconds.`);
+  return n;
+}
+
+function requireFlag(parsed: ParsedArgs, key: string): string {
+  const v = strFlag(parsed, key);
+  if (!v) throw new Error(`--${key} is required. Run 'handin help' for usage.`);
+  return v;
+}
+
+async function cmdTool(tool: string, args: Record<string, unknown>, parsed: ParsedArgs): Promise<void> {
+  const res = await callGroupTool(tool, args, { defaultRoomDir: process.cwd() });
+  if (boolFlag(parsed, "json")) console.log(JSON.stringify(res.json, null, 2));
+  else console.log(renderToolResult(tool, res));
+  if (!res.ok) process.exitCode = 1;
+}
+
+async function cmdJoin(parsed: ParsedArgs): Promise<void> {
+  const args: Record<string, unknown> = { name: requireFlag(parsed, "name") };
+  const code = strFlag(parsed, "code") ?? parsed.positional[1];
+  if (code) args["code"] = code;
+  const topic = strFlag(parsed, "topic");
+  if (topic) args["topic"] = topic;
+  const ws = strFlag(parsed, "workspace");
+  if (ws) args["workspace_dir"] = resolve(ws);
+  const client = strFlag(parsed, "client");
+  if (client) args["client"] = client;
+  const member = strFlag(parsed, "member");
+  if (member) args["member_id"] = member;
+  await cmdTool("handin_join", args, parsed);
+}
+
+async function cmdPost(parsed: ParsedArgs): Promise<void> {
+  const args: Record<string, unknown> = {
+    member_id: requireFlag(parsed, "member"),
+    body: requireFlag(parsed, "body"),
+  };
+  const to = listFlag(parsed, "to");
+  if (to) args["to"] = to;
+  const author = strFlag(parsed, "author");
+  if (author) args["author"] = author;
+  const attach = listFlag(parsed, "attach");
+  if (attach) args["attachments"] = attach.map((p) => resolve(p));
+  if (boolFlag(parsed, "done")) args["done"] = true;
+  const wait = intFlag(parsed, "wait");
+  if (wait !== undefined) args["wait_reply_ms"] = wait;
+  await cmdTool("handin_post", args, parsed);
+}
+
+async function cmdRead(parsed: ParsedArgs): Promise<void> {
+  const args: Record<string, unknown> = { member_id: requireFlag(parsed, "member") };
+  const wait = intFlag(parsed, "wait");
+  if (wait !== undefined) args["wait_ms"] = wait;
+  await cmdTool("handin_read", args, parsed);
+}
+
+async function cmdLeave(parsed: ParsedArgs): Promise<void> {
+  const args: Record<string, unknown> = { member_id: requireFlag(parsed, "member") };
+  if (boolFlag(parsed, "close")) args["close_room"] = true;
+  const reason = strFlag(parsed, "reason");
+  if (reason) args["reason"] = reason;
+  await cmdTool("handin_leave", args, parsed);
 }
 
 async function wireDetectedClients(
@@ -318,7 +406,13 @@ async function cmdApprove(parsed: ParsedArgs): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const parsed = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  // Everything after `handin claude` goes to Claude Code untouched (its own --flags included).
+  if (argv[0] === "claude") {
+    process.exitCode = await runClaude(argv.slice(1));
+    return;
+  }
+  const parsed = parseArgs(argv);
   const cmd = parsed.positional[0];
 
   if (cmd === "help" || boolFlag(parsed, "help")) {
@@ -345,6 +439,21 @@ async function main(): Promise<void> {
       case "close":
       case "stop":
         await cmdStop(parsed);
+        break;
+      case "watch":
+        await watchRooms({ code: parsed.positional[1], notify: !boolFlag(parsed, "no-notify") });
+        break;
+      case "join":
+        await cmdJoin(parsed);
+        break;
+      case "post":
+        await cmdPost(parsed);
+        break;
+      case "read":
+        await cmdRead(parsed);
+        break;
+      case "leave":
+        await cmdLeave(parsed);
         break;
       case "approve":
         await cmdApprove(parsed);
