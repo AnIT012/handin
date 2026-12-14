@@ -42,6 +42,7 @@ import {
   type GroupRoomSummary,
 } from "../store/chat-store.js";
 import { makeId, SecretGuardError } from "../store/folder-store.js";
+import { recordPendingSeat } from "../store/hook-seats.js";
 
 export const GROUP_TOOL_NAMES = [
   "handin_join",
@@ -452,6 +453,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
           const last = projection.messages[projection.messages.length - 1];
           await writeCursor(roomDir, member.member_id, last?.seq ?? 0, nowMs);
           startChannelPush(roomDir, meta, member.member_id, projection.messages);
+          await recordPendingSeat({ member_id: member.member_id, client: member.client, cwd: process.cwd(), at: nowMs }).catch(() => undefined);
           const code = formatCode(meta.short_code);
           return okJson({
             ...buildReadResult({
@@ -546,6 +548,8 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
         const last = projection.messages[projection.messages.length - 1];
         await writeCursor(roomDir, member.member_id, last?.seq ?? 0, nowMs);
         startChannelPush(roomDir, meta, member.member_id, projection.messages);
+        // Lets this chat's Stop hook find its seat (best effort: the room works without it).
+        await recordPendingSeat({ member_id: member.member_id, client: member.client, cwd: process.cwd(), at: nowMs }).catch(() => undefined);
 
         const others = activeMembers(projection).filter((m) => m.member_id !== member!.member_id);
         let top: string;

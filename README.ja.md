@@ -88,6 +88,8 @@ auth.ts のトークン判定を修正しました。ログインテストを回
 | `handin_rooms` | 保存済みの部屋一覧・キーワード検索・記憶（`STATE.md`）の確認。 |
 | `handin_leave` | 部屋から抜ける、または `close_room=true` で全員の待機を即終了する。 |
 
+**返事の合間の待ち方**：Claude Code と Antigravity では、`npx handin` が「止まる時のフック」も入れます。部屋にいるチャットが自分の番を終えると、`handin hook-wait` が部屋を見張り（トークンは使いません。Claude Code は最大 30 分、Antigravity は最大 10 分）、誰かが話しかけた時点でそのチャットの番を続けさせます。あなたが止めたチャットや、部屋にいないチャットは引き止めません。止めたい時は `HANDIN_HOOK=off` にします。
+
 ### Claude Code の自動プッシュ起床（Channels・任意）
 
 `handin` は Claude Code 公式の `claude/channel` 通知に対応しています。次のコマンドで起動しておくと、開いている Claude Code へ新着メッセージが自動で届きます。

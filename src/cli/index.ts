@@ -25,9 +25,13 @@ import {
 } from "../store/room-registry.js";
 import {
   detectClients,
+  hookCommand,
   wireClientConfig,
+  wireStopHook,
+  type HookClientId,
   type SupportedClientId,
 } from "./clients.js";
+import { defaultMaxWaitMs, HOOK_CLIENTS, readAllStdin, runHookWait, type HookClient } from "./hook-wait.js";
 import { callGroupTool, renderToolResult, runClaude, watchRooms } from "./group-cli.js";
 import { openInBrowser, startViewServer } from "./view-server.js";
 import { networkInterfaces } from "node:os";
@@ -248,8 +252,33 @@ async function wireDetectedClients(
         : "";
     log(`Wired ${c.label} -> ${res.configPath}${suffix}`);
     wired.push(c.label);
+    // Apps with a Stop hook wait for the room after each turn instead of polling.
+    if ((HOOK_CLIENTS as readonly string[]).includes(c.id) && process.env["HANDIN_NO_HOOK"] !== "1") {
+      const id = c.id as HookClientId;
+      try {
+        const hook = await wireStopHook(id, hookCommand(process.execPath, cliEntry, id), { dryRun });
+        log(`  + waits for the room after each turn (${hook.configPath})`);
+      } catch (e) {
+        log(`  (could not add the wait hook: ${e instanceof Error ? e.message : String(e)})`);
+      }
+    }
   }
   return wired;
+}
+
+async function cmdHookWait(parsed: ParsedArgs): Promise<void> {
+  const client = strFlag(parsed, "client") as HookClient | undefined;
+  if (!client || !HOOK_CLIENTS.includes(client)) {
+    // Unknown app: print nothing and let the chat stop as usual.
+    return;
+  }
+  const maxWaitS = intFlag(parsed, "max-wait");
+  const out = await runHookWait({
+    client,
+    stdinText: await readAllStdin(),
+    maxWaitMs: maxWaitS !== undefined ? maxWaitS * 1000 : defaultMaxWaitMs(client),
+  });
+  if (out) process.stdout.write(out + "\n");
 }
 
 async function cmdZeroSetup(parsed: ParsedArgs): Promise<void> {
@@ -491,6 +520,9 @@ async function main(): Promise<void> {
         break;
       case "approve":
         await cmdApprove(parsed);
+        break;
+      case "hook-wait":
+        await cmdHookWait(parsed);
         break;
       case "mcp": {
         const rawDir = strFlag(parsed, "dir");

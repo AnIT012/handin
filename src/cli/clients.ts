@@ -241,3 +241,89 @@ export async function wireClientConfig(
     changed: true,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Stop hook: lets a chat that sits in a room wait for the room after its turn,
+// instead of polling with a timer. Only apps with a Stop hook that can keep the
+// turn going are listed here.
+
+export type HookClientId = "claude-code" | "antigravity";
+
+export const HOOK_TIMEOUT_S: Record<HookClientId, number> = { "claude-code": 1800, antigravity: 600 };
+
+/** Antigravity keeps hooks under one named entry; this is ours. */
+export const ANTIGRAVITY_HOOK_NAME = "handin-wait";
+
+export function hookConfigPath(client: HookClientId, home: string = homedir()): string {
+  return client === "claude-code"
+    ? join(home, ".claude", "settings.json")
+    : join(home, ".gemini", "config", "hooks.json");
+}
+
+/** The command line the app runs. Forward slashes work for node on every OS and in every shell. */
+export function hookCommand(nodePath: string, cliEntry: string, client: HookClientId): string {
+  const q = (p: string) => `"${p.replace(/\\/g, "/")}"`;
+  return `${q(nodePath)} ${q(cliEntry)} hook-wait --client ${client}`;
+}
+
+function isOurHookCommand(cmd: unknown): boolean {
+  return typeof cmd === "string" && /\bhook-wait\b/.test(cmd) && /--client\s+claude-code\b/.test(cmd);
+}
+
+/** Adds (or refreshes) our Stop hook in Claude Code settings, keeping every other hook as it is. */
+export function upsertClaudeStopHook(doc: Record<string, unknown>, command: string): Record<string, unknown> {
+  const hooks = doc["hooks"] && typeof doc["hooks"] === "object" ? { ...(doc["hooks"] as Record<string, unknown>) } : {};
+  const stop = Array.isArray(hooks["Stop"]) ? (hooks["Stop"] as Array<Record<string, unknown>>) : [];
+  const kept = stop
+    .map((group) => {
+      const inner = Array.isArray(group["hooks"]) ? (group["hooks"] as Array<Record<string, unknown>>) : [];
+      const rest = inner.filter((h) => !isOurHookCommand(h["command"]));
+      return rest.length === inner.length ? group : { ...group, hooks: rest };
+    })
+    .filter((group) => !Array.isArray(group["hooks"]) || (group["hooks"] as unknown[]).length > 0);
+  kept.push({ hooks: [{ type: "command", command, timeout: HOOK_TIMEOUT_S["claude-code"] }] });
+  hooks["Stop"] = kept;
+  return { ...doc, hooks };
+}
+
+/** Adds (or refreshes) our named Stop hook in Antigravity's hooks.json. */
+export function upsertAntigravityStopHook(doc: Record<string, unknown>, command: string): Record<string, unknown> {
+  return {
+    ...doc,
+    [ANTIGRAVITY_HOOK_NAME]: { Stop: [{ type: "command", command, timeout: HOOK_TIMEOUT_S.antigravity }] },
+  };
+}
+
+export interface HookWireResult {
+  client: HookClientId;
+  configPath: string;
+  backupPath: string | null;
+}
+
+export async function wireStopHook(
+  client: HookClientId,
+  command: string,
+  options: { home?: string; dryRun?: boolean; nowMs?: number } = {},
+): Promise<HookWireResult> {
+  const configPath = hookConfigPath(client, options.home ?? homedir());
+  const nowMs = options.nowMs ?? Date.now();
+  const existed = await exists(configPath);
+  let doc: Record<string, unknown> = {};
+  if (existed) {
+    const raw = await readFile(configPath, "utf8");
+    if (raw.trim().length > 0) doc = JSON.parse(raw) as Record<string, unknown>;
+  }
+  const next = client === "claude-code" ? upsertClaudeStopHook(doc, command) : upsertAntigravityStopHook(doc, command);
+  if (options.dryRun) return { client, configPath, backupPath: null };
+
+  await mkdir(dirname(configPath), { recursive: true });
+  let backupPath: string | null = null;
+  if (existed) {
+    backupPath = `${configPath}.handin-bak-${nowMs}`;
+    await copyFile(configPath, backupPath);
+  }
+  const tmp = `${configPath}.${process.pid}.${nowMs}.tmp`;
+  await writeFile(tmp, JSON.stringify(next, null, 2) + "\n", "utf8");
+  await rename(tmp, configPath);
+  return { client, configPath, backupPath };
+}
