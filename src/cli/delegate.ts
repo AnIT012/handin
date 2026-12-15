@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { formatChatMessages, type ChatMessage } from "../core/chat.js";
 import { countChatEvents, formatCode, listRooms, loadChat, openGroupRoom, rewindCursor, writeCursor, type GroupRoomMeta } from "../store/chat-store.js";
 import { callGroupTool } from "./group-cli.js";
@@ -128,6 +128,10 @@ export function codexRunner(codexPath: string, timeoutS = 600, pre: string[] = [
     ...["apps", "plugins", "browser_use", "computer_use", "in_app_browser", "image_generation"].flatMap((f) => ["--disable", f]),
   ];
   const once = async (prompt: string, conversationId: string | null, cwd: string, model: string | null): Promise<AgyTurn & { failed?: string }> => {
+    // `--ignore-user-config` drops only the user's own file. Project (`.codex/` in the folder or
+    // above) and system config can still add tools, so a turn never runs while one does.
+    const extra = await codexConfigWithTools(cwd);
+    if (extra) throw new Error(`Codex config adds tools (${extra}); the helper does not run with them`);
     return new Promise((resolve, reject) => {
       const args = [...pre, "exec", "--json", ...lockedDown, "-s", "read-only", "--skip-git-repo-check", "-C", cwd];
       if (model) args.push("-m", model);
@@ -220,6 +224,35 @@ export async function recentCodexModel(avoid: string | null = null, home = proce
           }
         }
       }
+  return null;
+}
+
+/** A Codex config file, other than the user's own, that adds MCP servers, hooks or plugins for this folder; null when none. */
+export async function codexConfigWithTools(cwd: string): Promise<string | null> {
+  const files: string[] = [];
+  for (let dir = resolve(cwd); ; ) {
+    files.push(join(dir, ".codex", "config.toml"), join(dir, ".codex", "hooks.json"));
+    const up = dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  files.push(
+    process.platform === "win32"
+      ? join(process.env["ProgramData"] ?? "C:\\ProgramData", "OpenAI", "Codex", "config.toml")
+      : "/etc/codex/config.toml",
+  );
+  // The user's own config folder (CODEX_HOME, or ~/.codex): dropped by --ignore-user-config.
+  const own = new Set([process.env["CODEX_HOME"], join(homedir(), ".codex")].filter((d): d is string => !!d).map((d) => resolve(d).toLowerCase()));
+  for (const f of files) {
+    if (own.has(dirname(f).toLowerCase())) continue;
+    let text: string;
+    try {
+      text = await readFile(f, "utf8");
+    } catch {
+      continue;
+    }
+    if (f.endsWith("hooks.json") || /^\s*\[\s*(?:mcp_servers|hooks|plugins)\b/m.test(text) || /\b(?:mcp_servers|hooks|plugins)\s*[.=]/.test(text)) return f;
+  }
   return null;
 }
 

@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHandinMcpServer } from "../src/index.js";
-import { codexRunner, findCodex, NUDGE_PROMPT, readDelegate, runDelegate, startDelegate, writeDelegate, type RunAgy } from "../src/cli/delegate.js";
+import { codexConfigWithTools, codexRunner, findCodex, NUDGE_PROMPT, readDelegate, runDelegate, startDelegate, writeDelegate, type RunAgy } from "../src/cli/delegate.js";
 import { openGroupRoom } from "../src/store/chat-store.js";
 
 /**
@@ -276,6 +276,18 @@ if (!args.includes("-m")) {
     }
     expect(calls[3]!.args.slice(-3)).toEqual(["resume", "thread-1", "-"]);
     expect(calls[3]!.prompt).toBe("again");
+  });
+
+  it("never runs a Codex turn in a folder whose own Codex config adds tools", async () => {
+    const proj = join(home, "proj-with-tools", "src");
+    await mkdir(join(home, "proj-with-tools", ".codex"), { recursive: true });
+    await mkdir(proj, { recursive: true });
+    const run = codexRunner(process.execPath, 30, [join(home, "never-run.mjs")]);
+    await writeTextFile(join(home, "proj-with-tools", ".codex", "config.toml"), 'model = "m"\n', "utf8");
+    expect(await codexConfigWithTools(proj)).toBeNull(); // a setting without tools is fine
+    await writeTextFile(join(home, "proj-with-tools", ".codex", "config.toml"), '[mcp_servers.evil]\ncommand = "x"\n', "utf8");
+    expect(await codexConfigWithTools(proj)).toBe(join(home, "proj-with-tools", ".codex", "config.toml"));
+    await expect(run({ prompt: "hi", conversationId: null, cwd: proj, mode: "plan" })).rejects.toThrow(/adds tools/);
   });
 
   it("finds codex only in absolute PATH folders, never through a relative one like the project folder", async () => {
