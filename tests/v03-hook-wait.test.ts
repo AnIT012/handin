@@ -596,7 +596,7 @@ describe("wiring the Stop hook", () => {
   it("adds a named Antigravity hook next to other hooks", () => {
     const out = upsertAntigravityStopHook({ "my-hook": { Stop: [] } }, "c");
     expect(out["my-hook"]).toEqual({ Stop: [] });
-    expect(out["handin-wait"]).toEqual({ Stop: [{ type: "command", command: "c", timeout: 150 }] });
+    expect(out["handin-wait"]["Stop"]).toEqual([{ type: "command", command: "c", timeout: 150 }]);
   });
 
   it("writes the file with a backup", async () => {

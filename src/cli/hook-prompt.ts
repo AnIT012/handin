@@ -13,7 +13,8 @@ import {
 } from "./hook-wait.js";
 
 /**
- * `handin hook-prompt`: runs as the app's UserPromptSubmit hook. The moment the user sends this
+ * `handin hook-prompt`: runs as the app's pre-message hook (Claude Code UserPromptSubmit,
+ * Antigravity PreInvocation). The moment the user sends this
  * chat a message, the unread messages of every room the chat sits in come along with it, so the
  * user never has to type "check the room" and no chat has to be held waiting for the room.
  *
@@ -43,22 +44,42 @@ export function promptContext(news: readonly RoomNews[]): string {
   return [head, ...rooms].join("\n\n");
 }
 
+/** Nothing to add: Claude Code takes no output, Antigravity (strict parser) takes `{}`. */
+export function emptyPromptOutput(client: HookClient): string {
+  return client === "antigravity" ? "{}" : "";
+}
+
 /**
- * What the hook prints. Claude Code adds `additionalContext` to the user's message.
- * Antigravity's shape for this is not known yet, so it gets nothing (and is not wired up).
+ * What the hook prints.
+ * Claude Code (UserPromptSubmit): `hookSpecificOutput.additionalContext` goes in with the user's message.
+ * Antigravity (PreInvocation): exactly `injectSteps` with a doubly nested `systemMessage`; any other
+ * key makes its strict parser drop the whole reply.
  */
 export function promptOutput(client: HookClient, context: string): string {
-  if (client !== "claude-code" || !context) return "";
-  return JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } });
+  if (!context) return emptyPromptOutput(client);
+  return client === "antigravity"
+    ? JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: context } }] })
+    : JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } });
+}
+
+/**
+ * Antigravity runs PreInvocation before every model call of a turn (0, then again after each tool
+ * call). Only the first one stands for the user's message.
+ */
+export function isLaterStep(client: HookClient, input: Record<string, unknown>): boolean {
+  if (client !== "antigravity") return false;
+  const n = input["invocationNum"];
+  return typeof n === "number" && n > 0;
 }
 
 /** Runs one prompt hook call and returns what to print. Never throws. */
 export async function runHookPrompt(params: { client: HookClient; stdinText: string }): Promise<string> {
   const { client } = params;
+  const none = emptyPromptOutput(client);
   try {
-    if (process.env["HANDIN_HOOK"]?.trim().toLowerCase() === "off") return "";
+    if (process.env["HANDIN_HOOK"]?.trim().toLowerCase() === "off") return none;
     const input = parseHookInput(params.stdinText);
-    if (!chatKeyOf(client, input)) return "";
+    if (!chatKeyOf(client, input) || isLaterStep(client, input)) return none;
     const events = await chatTranscript(client, input);
     const seats = await findSeats(client, input, Date.now(), events);
     const news: RoomNews[] = [];
@@ -77,9 +98,9 @@ export async function runHookPrompt(params: { client: HookClient; stdinText: str
         // One room that cannot be read does not keep the others back.
       }
     }
-    if (news.length === 0) return "";
+    if (news.length === 0) return none;
     return promptOutput(client, promptContext(news));
   } catch {
-    return "";
+    return none;
   }
 }

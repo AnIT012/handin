@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHandinMcpServer } from "../src/index.js";
 import { runHookPrompt } from "../src/cli/hook-prompt.js";
 import { runHookWait } from "../src/cli/hook-wait.js";
-import { upsertClaudeStopHook } from "../src/cli/clients.js";
+import { upsertAntigravityStopHook, upsertClaudeStopHook } from "../src/cli/clients.js";
 
 /**
  * The prompt hook: the moment the user sends this chat a message, the unread messages of every
@@ -162,6 +162,39 @@ describe("handin hook-prompt", () => {
   });
 });
 
+describe("handin hook-prompt in Antigravity (PreInvocation)", () => {
+  async function antiChat() {
+    const claude = await agent();
+    const anti = await agent();
+    const a = await claude("handin_join", { name: "Claude", client: "claude-code" });
+    const b = await anti("handin_join", { name: "Antigravity", client: "antigravity", code: a["code"] });
+    // Antigravity's own transcript layout is not needed: its recent join is found as the Stop hook finds it.
+    return { claude, a, b };
+  }
+  const input = (n: number) =>
+    JSON.stringify({ conversationId: "c1", hookEventName: "PreInvocation", invocationNum: n, lastUserInput: "hi", cwd: process.cwd() });
+
+  it("answers in the only shape its strict parser takes: injectSteps with a nested systemMessage", async () => {
+    const { claude, a } = await antiChat();
+    await claude("handin_post", { member_id: a["member_id"], body: "review is ready", to: ["Antigravity"] });
+    const out = JSON.parse(await runHookPrompt({ client: "antigravity", stdinText: input(0) })) as Json;
+    expect(Object.keys(out)).toEqual(["injectSteps"]);
+    expect(out["injectSteps"]).toHaveLength(1);
+    expect(Object.keys(out["injectSteps"][0])).toEqual(["systemMessage"]);
+    expect(Object.keys(out["injectSteps"][0]["systemMessage"])).toEqual(["systemMessage"]);
+    expect(out["injectSteps"][0]["systemMessage"]["systemMessage"]).toContain("review is ready");
+  });
+
+  it("adds nothing ({}) on the later model calls of a turn, when nothing is new, or on bad input", async () => {
+    const { claude, a } = await antiChat();
+    await claude("handin_post", { member_id: a["member_id"], body: "later", to: ["Antigravity"] });
+    expect(await runHookPrompt({ client: "antigravity", stdinText: input(1) })).toBe("{}");
+    expect(await runHookPrompt({ client: "antigravity", stdinText: input(0) })).not.toBe("{}");
+    expect(await runHookPrompt({ client: "antigravity", stdinText: input(0) })).toBe("{}");
+    expect(await runHookPrompt({ client: "antigravity", stdinText: "nope" })).toBe("{}");
+  });
+});
+
 describe("files shared in a room", () => {
   it("reach the other chat as full paths it can open", async () => {
     const work = await tempDir("handin-work-");
@@ -193,5 +226,13 @@ describe("setup", () => {
     expect(ours).toHaveLength(1);
     expect(ours[0]["command"]).toContain('"node" "cli.js" hook-prompt');
     expect(twice["hooks"]["Stop"][0]).toEqual(mine);
+  });
+
+  it("adds Antigravity's PreInvocation hook next to its Stop hook, flat, with no matcher", () => {
+    const cmd = '"node" "cli.js" hook-wait --client antigravity';
+    const doc = upsertAntigravityStopHook({ other: { Stop: [] } }, cmd) as Json;
+    expect(doc["other"]).toEqual({ Stop: [] });
+    expect(doc["handin-wait"]["PreInvocation"]).toEqual([{ type: "command", command: '"node" "cli.js" hook-prompt --client antigravity', timeout: 15 }]);
+    expect(doc["handin-wait"]["Stop"][0]["command"]).toBe(cmd);
   });
 });

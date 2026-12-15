@@ -350,11 +350,16 @@ export function upsertClaudeStopHook(doc: Record<string, unknown>, command: stri
   return { ...doc, hooks };
 }
 
-/** Adds (or refreshes) our named Stop hook in Antigravity's hooks.json. */
+/** Adds (or refreshes) our named hooks in Antigravity's hooks.json: Stop, and PreInvocation for the rooms' unread messages. */
 export function upsertAntigravityStopHook(doc: Record<string, unknown>, command: string): Record<string, unknown> {
   return {
     ...doc,
-    [ANTIGRAVITY_HOOK_NAME]: { Stop: [{ type: "command", command, timeout: HOOK_TIMEOUT_S.antigravity }] },
+    [ANTIGRAVITY_HOOK_NAME]: {
+      PreInvocation: [
+        { type: "command", command: command.replace(/\bhook-wait\b/, "hook-prompt"), timeout: PROMPT_HOOK_TIMEOUT_S },
+      ],
+      Stop: [{ type: "command", command, timeout: HOOK_TIMEOUT_S.antigravity }],
+    },
   };
 }
 
