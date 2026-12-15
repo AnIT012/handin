@@ -297,7 +297,7 @@ describe("handin hook-wait", () => {
     expect((JSON.parse(await waiting) as Json)["reason"]).toContain(b["member_id"]);
   });
 
-  it("asks once, before waiting, to show room messages the chat read but did not show", async () => {
+  it("when turned on, asks once, before waiting, to show room messages the chat read but did not show", async () => {
     const { claude, anti, a, b } = await twoChats();
     await anti("handin_post", { member_id: b["member_id"], body: "secret plan: rename the table", to: ["Claude"] });
     const read = await claude("handin_read", { member_id: a["member_id"] });
@@ -314,12 +314,12 @@ describe("handin hook-wait", () => {
       "utf8",
     );
     const input = JSON.stringify({ session_id: "s-show", transcript_path: transcript });
-    const first = JSON.parse(await runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 300, pollMs: 50 })) as Json;
+    const first = JSON.parse(await runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 300, pollMs: 50, showCheck: true })) as Json;
     expect(first["decision"]).toBe("block");
     expect(first["reason"]).toContain("secret plan: rename the table");
     // The second time the same thing is missing, the chat is left alone and simply waits.
     const started = Date.now();
-    expect(await runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 400, pollMs: 50 })).toBe("");
+    expect(await runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 400, pollMs: 50, showCheck: true })).toBe("");
     expect(Date.now() - started).toBeGreaterThanOrEqual(350);
   });
 
@@ -328,12 +328,12 @@ describe("handin hook-wait", () => {
     const transcript = await transcriptWith(a["member_id"]);
     const input = JSON.stringify({ session_id: "s-loop", transcript_path: transcript });
     await anti("handin_post", { member_id: b["member_id"], body: "first", to: ["Claude"] });
-    expect((JSON.parse(await runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 2000, pollMs: 50 })) as Json)["reason"]).toContain("first");
+    expect((JSON.parse(await runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 2000, pollMs: 50, showCheck: true })) as Json)["reason"]).toContain("first");
     // The chat did not show it: asked once.
-    expect((JSON.parse(await runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 2000, pollMs: 50 })) as Json)["reason"]).toContain("Before you stop");
+    expect((JSON.parse(await runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 2000, pollMs: 50, showCheck: true })) as Json)["reason"]).toContain("Before you stop");
     // Still not read: no new wake-up for the same message, the wait just runs out.
-    expect(await runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 400, pollMs: 50 })).toBe("");
-    const waiting = runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 3000, pollMs: 50 });
+    expect(await runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 400, pollMs: 50, showCheck: true })).toBe("");
+    const waiting = runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 3000, pollMs: 50, showCheck: true });
     await new Promise((r) => setTimeout(r, 200));
     await anti("handin_post", { member_id: b["member_id"], body: "second", to: ["Claude"] });
     expect((JSON.parse(await waiting) as Json)["reason"]).toContain("second");

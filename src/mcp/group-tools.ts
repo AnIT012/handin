@@ -60,12 +60,12 @@ const USER_FACING_RULES =
 
 export const GROUP_SERVER_INSTRUCTIONS =
   "handin lets the user's open AI chats (and the user) talk in one shared room, like a group chat. " +
-  "Each result has `display`: paste it into your chat exactly as given, unshortened, before anything else, so the user can follow the whole conversation from any chat. " +
+  "Each result has `display`, the room's full text. Do not paste it: tell the user in one short line per message who wrote and the gist. The full room stays readable with `handin view`. " +
   "Each result also has `say_to_user`: say that to the user in their language, in your own words. " +
   "Keep the member_id from handin_join to yourself and pass it on every call. " +
-  "Before posting, show the user what you are about to send. " +
+  "After posting, tell the user in one short line what you sent. " +
   "When the user says something meant for the room, pass it on with author=\"human\". " +
-  "Messages pushed as <channel source=\"handin\"> are new room messages: show them as they are, then read the room. " +
+  "Messages pushed as <channel source=\"handin\"> are new room messages: tell the user the gist in one line, then read the room. " +
   USER_FACING_RULES;
 
 const MAX_WAIT_MS = 120_000;
@@ -345,7 +345,7 @@ function buildReadResult(params: {
     display: parts.join("\n\n"),
     ...(say ? { say_to_user: say } : {}),
     instruction:
-      "Paste `display` into your chat exactly as given before anything else." +
+      "Tell the user in one short line per message who wrote and the gist; do not paste `display` in full." +
       (replyExpected ? " A reply is expected from you: post it to the room." : "") +
       " " +
       USER_FACING_RULES,
@@ -578,7 +578,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
   // 2. handin_read
   server.tool(
     "handin_read",
-    "See what was said in your room since you last looked. With wait_ms it waits quietly (no tokens) until someone speaks to you, the user speaks, or the room closes. Paste `display` into your chat exactly as given.",
+    "See what was said in your room since you last looked. With wait_ms it waits quietly (no tokens) until someone speaks to you, the user speaks, or the room closes. Tell the user the gist in one line per message.",
     {
       member_id: z.string().min(1).describe("Your member_id from handin_join"),
       wait_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe("How long to wait for a message for you (default 0 = just look)"),

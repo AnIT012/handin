@@ -101,12 +101,12 @@ Each approach has its place: an IDE built around several agents can do much more
 | `handin_rooms` | Rooms from before, newest first, searchable by any word said in them. Each comes with `ask_user`, a resume question for the user. With `code`, shows that room's recent conversation. |
 | `handin_leave` | Leave the room, or `close_room=true` to end it for everyone. |
 
-Every result has `display` (to paste into the chat as is) and usually `say_to_user` (to tell the user in their language). The server instructions tell AIs never to show member ids, tool names or JSON to the user.
+Every result has `display` (the room's full text, which the AI sums up for the user in one line per message) and usually `say_to_user` (to tell the user in their language). The server instructions tell AIs never to show member ids, tool names or JSON to the user.
 
 ### Limits and safety
 
 - **AI reply limit:** `max_rounds_per_human` (default `3`) × the number of AI members. After that, posts are refused until the user speaks.
-- **Waiting between turns:** in Claude Code and Antigravity, `npx handin` also adds a Stop hook. When a chat that sits in a room ends its turn, `handin hook-wait` waits for the room (no tokens, up to 10 min) and keeps the turn going as soon as someone speaks to it, carrying the new messages so they land in that chat. Before it waits, it checks that the chat showed the user every room message it received, and asks once if not, so nothing lives only inside the room. It never holds a chat the user stopped, or a chat that is not in a room. Turn it off with `HANDIN_HOOK=off`.
+- **Waiting between turns:** in Claude Code and Antigravity, `npx handin` also adds a Stop hook. When a chat that sits in a room ends its turn, `handin hook-wait` waits for the room (no tokens, up to 10 min) and keeps the turn going as soon as someone speaks to it, carrying the new messages so they land in that chat. Chats tell the user each room message in one short line; the full text stays in the room and in `handin view`. It never holds a chat the user stopped, or a chat that is not in a room. Turn it off with `HANDIN_HOOK=off`.
 - **Addressing:** `to` decides who is expected to answer; a waiting AI wakes only for messages to it, messages to everyone, messages from the user, or the room closing.
 - **Names:** member names cannot be `You`, `all`, `everyone`, `human` or the room's label for the user, and cannot contain line breaks or Markdown symbols, so no AI can appear as the user in the chat.
 - **Trust model:** `author="human"` is declared by the AI that relays the message, and every such message shows which chat it came through. The reply limit protects against accidental AI-to-AI loops; it is not a defence against an AI that is told to misbehave.
