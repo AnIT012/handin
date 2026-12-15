@@ -409,11 +409,18 @@ export async function runHookWait(params: {
       const first = await checkSeat(seat.memberId, record.seq);
       if (first.kind !== "wake") {
         const askedAt = await openQuestionAt(seat.memberId);
-        if (askedAt === null) return stop;
-        const holdMs = params.antigravityHoldMs ?? ANTIGRAVITY_MAX_HOLD_MS;
-        const left = askedAt + holdMs - Date.now();
-        if (left <= 0) return stop;
-        maxWaitMs = Math.min(maxWaitMs, left);
+        if (askedAt === null) {
+          // The answer may have landed between the two looks: then wake for it instead of letting go.
+          if ((await checkSeat(seat.memberId, record.seq)).kind !== "wake") return stop;
+        }
+        if (askedAt !== null) {
+          const holdMs = params.antigravityHoldMs ?? ANTIGRAVITY_MAX_HOLD_MS;
+          const left = askedAt + holdMs - Date.now();
+          if (left <= 0) return stop;
+          maxWaitMs = Math.min(maxWaitMs, left);
+        } else {
+          maxWaitMs = Math.min(maxWaitMs, ANTIGRAVITY_MAX_HOLD_MS);
+        }
       } else {
         maxWaitMs = Math.min(maxWaitMs, ANTIGRAVITY_MAX_HOLD_MS);
       }
