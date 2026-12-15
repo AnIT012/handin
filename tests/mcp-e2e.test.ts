@@ -105,6 +105,8 @@ describe("Real 2-chat zero-browser MCP stdio collaboration E2E", () => {
         name: "handin_pickup",
         arguments: { code, my_role: started["my_role"], wait_ms: 8_000 },
       });
+      // If an earlier step fails, the retry closes these clients with this call still open: handled here so it is not an unhandled rejection.
+      claudeWaitTurn1.catch(() => undefined);
 
       // 3. User pastes ONLY `#CODE` into Antigravity -> Antigravity claims Turn 1 and gets chat announcement
       const antiPickup1 = parseToolJson(
@@ -127,6 +129,8 @@ describe("Real 2-chat zero-browser MCP stdio collaboration E2E", () => {
           wait_reply_ms: 8_000,
         },
       });
+      // If an earlier step fails, the retry closes these clients with this call still open: handled here so it is not an unhandled rejection.
+      antiReply1Promise.catch(() => undefined);
 
       // 4. Claude wakes up automatically with Antigravity's message!
       const claudeClaim2 = parseToolJson(await claudeWaitTurn1);
@@ -146,6 +150,8 @@ describe("Real 2-chat zero-browser MCP stdio collaboration E2E", () => {
           wait_reply_ms: 8_000,
         },
       });
+      // If an earlier step fails, the retry closes these clients with this call still open: handled here so it is not an unhandled rejection.
+      claudeReply2Promise.catch(() => undefined);
 
       // 5. Antigravity wakes up automatically inside handin_reply!
       const antiWake3 = parseToolJson(await antiReply1Promise);
