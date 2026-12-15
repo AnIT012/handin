@@ -248,8 +248,8 @@ export async function awaitingAnswer(memberId: string): Promise<boolean> {
       }
     }
     if (mine < 0 || msgs[mine]!.done) return false;
-    // Someone answered already: the wake check below handles it.
-    return true;
+    // Any later message from someone else counts as the answer, even one marked done.
+    return !msgs.slice(mine + 1).some((m) => m.member_id !== memberId);
   } catch {
     return false;
   }

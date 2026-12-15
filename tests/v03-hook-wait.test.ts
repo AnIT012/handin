@@ -433,13 +433,19 @@ describe("handin hook-wait", () => {
   });
 
   it("lets an Antigravity chat go at once when it is not waiting for an answer, since its user cannot be seen", async () => {
-    const { anti, b } = await twoChats();
+    const { claude, anti, a, b } = await twoChats();
     const input = JSON.stringify({ conversationId: "conv-8", terminationReason: "NO_TOOL_CALL" });
     let started = Date.now();
     expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 })).toBe("{}");
     expect(Date.now() - started).toBeLessThan(1500);
     // Its own last message closed the exchange: still let go at once.
     await anti("handin_post", { member_id: b["member_id"], body: "thanks, all done", to: ["Claude"], done: true });
+    started = Date.now();
+    expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 })).toBe("{}");
+    expect(Date.now() - started).toBeLessThan(1500);
+    // Its question was answered with a closing message: nothing left to wait for.
+    await anti("handin_post", { member_id: b["member_id"], body: "can you check this?", to: ["Claude"] });
+    await claude("handin_post", { member_id: a["member_id"], body: "checked, fine", to: ["Antigravity"], done: true });
     started = Date.now();
     expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 })).toBe("{}");
     expect(Date.now() - started).toBeLessThan(1500);
