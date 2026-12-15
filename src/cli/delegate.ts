@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { formatChatMessages, type ChatMessage } from "../core/chat.js";
-import { countChatEvents, formatCode, loadChat, openGroupRoom, rewindCursor, writeCursor, type GroupRoomMeta } from "../store/chat-store.js";
+import { countChatEvents, formatCode, listRooms, loadChat, openGroupRoom, rewindCursor, writeCursor, type GroupRoomMeta } from "../store/chat-store.js";
 import { callGroupTool } from "./group-cli.js";
 import { checkSeat, fitMessages, renderRoomMessage, roomBlock } from "./hook-wait.js";
 
@@ -30,6 +30,8 @@ export interface DelegateRecord {
   conversation_id: string | null;
   started_at: number;
   pid: number | null;
+  /** "hq": the commander of an HQ room, told what the other rooms on this PC are doing. */
+  role?: "hq";
 }
 
 export interface AgyTurn {
@@ -107,6 +109,8 @@ export function delegatePrompt(params: {
   news: string;
   left: number;
   first: boolean;
+  /** HQ only: one line per open room on this PC (room words, so it goes inside markers). */
+  rooms?: string;
 }): string {
   const { rec, code } = params;
   const parts = [
@@ -120,6 +124,13 @@ export function delegatePrompt(params: {
       `If nothing more is needed from you on this task, start your reply with ${DONE_MARK}.`,
   ];
   if (params.first && params.history) parts.push(`What the room said before you joined:\n${roomBlock(params.history)}`);
+  if (params.rooms !== undefined) {
+    parts.push(
+      "You are the HQ: the user talks to you from their phone through Duet and cannot see the rooms on this PC. " +
+        "Tell them what the other rooms are doing when they ask, and pass work on in a few plain sentences.",
+    );
+    parts.push(`Rooms on this PC now:\n${roomBlock(params.rooms || "(no other open rooms)")}`);
+  }
   parts.push(`New messages for you:\n${roomBlock(params.news)}`);
   if (params.left > 0) parts.push(`(${params.left} more new messages did not fit.)`);
   return parts.join("\n\n").slice(0, MAX_PROMPT_CHARS);
@@ -137,6 +148,25 @@ function sleep(ms: number): Promise<void> {
 function answerTo(msgs: readonly ChatMessage[], memberId: string): string[] {
   const last = [...msgs].reverse().find((m) => m.member_id !== memberId);
   return last ? [last.author === "human" ? "human" : last.from] : ["all"];
+}
+
+/** Open rooms on this PC other than `except`, newest first, at most 10, one short line each. */
+export async function roomsOverview(except: string, nowMs = Date.now()): Promise<string> {
+  const lines: string[] = [];
+  for (const r of await listRooms()) {
+    if (r.kind !== "group" || r.code === except) continue;
+    if (nowMs - r.updated_at > 7 * 24 * 3600 * 1000) continue;
+    try {
+      const { projection } = await loadChat((await openGroupRoom(r.code)).roomDir);
+      if (projection.closed) continue;
+    } catch {
+      continue;
+    }
+    const last = (r.last_message ?? "").replace(/\s+/g, " ").slice(0, 80);
+    lines.push(`${r.code} | ${r.topic ?? r.name} | ${new Date(r.updated_at).toISOString()} | ${last}`);
+    if (lines.length >= 10) break;
+  }
+  return lines.join("\n");
 }
 
 /**
@@ -205,6 +235,7 @@ export async function runDelegate(params: {
           news: news.text,
           left: news.left,
           first: rec.conversation_id === null,
+          ...(rec.role === "hq" ? { rooms: await roomsOverview(check.code) } : {}),
         });
         try {
           log(`turn for ${check.code} (messages through ${check.newest})`);

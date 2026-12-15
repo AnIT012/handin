@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { basename, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderStateMarkdown } from "../core/state-md.js";
 import { runMcpStdioServer } from "../mcp/server.js";
@@ -34,6 +34,7 @@ import {
 import { defaultMaxWaitMs, HOOK_CLIENTS, readAllStdin, runHookWait, type HookClient } from "./hook-wait.js";
 import { runHookPrompt } from "./hook-prompt.js";
 import { agyRunner, runDelegate, startDelegate } from "./delegate.js";
+import { runHq, setupHq } from "./hq.js";
 import { callGroupTool, renderToolResult, runClaude, watchRooms } from "./group-cli.js";
 import { openInBrowser, startViewServer } from "./view-server.js";
 import { networkInterfaces } from "node:os";
@@ -102,6 +103,8 @@ Usage:
 
   Let the Antigravity CLI answer in a room while you are away (reads files, does not edit by default):
   handin delegate --code <#CODE> --task "<what to do>" [--name <name>] [--dir <path>] [--mode plan|accept-edits]
+  An HQ room you reach from your phone through Duet (Dropbox), with a commander that knows every room here:
+  handin hq --dir <folder Duet can reach> [--topic "<what it is for>"] [--cwd <project folder>]
 `);
 }
 
@@ -320,6 +323,34 @@ async function cmdDelegateRun(parsed: ParsedArgs): Promise<void> {
   const member = strFlag(parsed, "member");
   if (!member) return;
   const why = await runDelegate({ memberId: member, runAgy: agyRunner(strFlag(parsed, "agy") ?? "agy") });
+  console.log(`${new Date().toISOString()} stopped: ${why}`);
+}
+
+async function cmdHq(parsed: ParsedArgs): Promise<void> {
+  const dir = strFlag(parsed, "dir");
+  if (!dir) {
+    console.error('Usage: handin hq --dir <folder Duet can reach, e.g. in Dropbox> [--topic "<what it is for>"] [--cwd <project folder>]');
+    process.exitCode = 1;
+    return;
+  }
+  const rec = await setupHq({ dir: resolve(dir), cwd: resolve(strFlag(parsed, "cwd") ?? process.cwd()), topic: strFlag(parsed, "topic") });
+  const { spawn } = await import("node:child_process");
+  const { open } = await import("node:fs/promises");
+  const fh = await open(join(rec.roomDir, "hq.log"), "a");
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "hq-run", "--code", rec.code], {
+    detached: true,
+    windowsHide: true,
+    stdio: ["ignore", fh.fd, fh.fd],
+  });
+  child.unref();
+  await fh.close();
+  console.log(`HQ room ${rec.code} is ready. Duet reads ${join(rec.dir, "DUET.md")} and writes into ${join(rec.dir, "inbox")}.`);
+}
+
+async function cmdHqRun(parsed: ParsedArgs): Promise<void> {
+  const code = strFlag(parsed, "code");
+  if (!code) return;
+  const why = await runHq({ code, runAgy: agyRunner(strFlag(parsed, "agy") ?? "agy") });
   console.log(`${new Date().toISOString()} stopped: ${why}`);
 }
 
@@ -574,6 +605,12 @@ async function main(): Promise<void> {
         break;
       case "delegate-run":
         await cmdDelegateRun(parsed);
+        break;
+      case "hq":
+        await cmdHq(parsed);
+        break;
+      case "hq-run":
+        await cmdHqRun(parsed);
         break;
       case "mcp": {
         const rawDir = strFlag(parsed, "dir");
