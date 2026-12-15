@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { fileURLToPath } from "node:url";
+import { scanForSecrets } from "../guard/secret-guard.js";
 import { z } from "zod";
 import {
   activeMembers,
@@ -234,7 +235,8 @@ export function resumeQuestion(r: GroupRoomSummary, nowMs: number): string {
 async function startHelper(params: { code: string; task: string; cwd: string; from: string }): Promise<{ name: string }> {
   const { startDelegate } = await import("../cli/delegate.js");
   const cliEntry = process.env["HANDIN_CLI_ENTRY"]?.trim() || fileURLToPath(new URL("../cli/index.js", import.meta.url));
-  return startDelegate({ code: params.code, task: `${params.task} (asked by ${params.from})`, cwd: params.cwd, cliEntry });
+  // Always read-only (plan), and a helper already seated keeps the folder it was given.
+  return startDelegate({ code: params.code, task: `${params.task} (asked by ${params.from})`, cwd: params.cwd, mode: "plan", keepCwd: true, cliEntry });
 }
 
 async function roomForMember(memberId: string): Promise<{
@@ -654,8 +656,30 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
     async (args) => {
       try {
         if (args.helper) {
-          // Seated first, so the message below is for it and wakes it.
-          const { meta: m0, member: me0 } = await roomForMember(args.member_id);
+          // The message must pass every check (secrets, closed room, turn limit) before anything starts.
+          const { projection: p0, meta: m0, member: me0 } = await roomForMember(args.member_id);
+          const t0 = Date.now();
+          const check = planPostMessage(p0, m0.policy, {
+            member_id: args.member_id,
+            author: args.author ?? "ai",
+            to: args.to,
+            body: args.body,
+            attachments: [],
+            done: args.done ?? false,
+            now_ms: t0,
+            event_id: makeId("evt", t0),
+            message_id: makeId("evt", t0).replace(/^evt_/, "msg_"),
+          });
+          if (!check.ok) {
+            const userText = USER_ERROR_TEXT[check.code];
+            return errJson(check.code, check.message, {
+              display: `Not sent. ${userText ?? check.message}`,
+              ...(userText ? { say_to_user: userText } : {}),
+            });
+          }
+          const secrets = scanForSecrets({ texts: [{ location: "message.body", content: args.body }] });
+          if (!secrets.clean) throw new SecretGuardError(secrets.findings);
+          // Then seated, so the message below is for it and wakes it.
           const started = await startHelper({
             code: formatCode(m0.short_code),
             task: args.body,

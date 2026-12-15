@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile as writeTextFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile as writeTextFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -192,6 +192,30 @@ describe("handin delegate (background partner)", () => {
     const helper = Object.values((await projection).projection.members).find((m) => m.name === "Antigravity background")!;
     const msg = (await projection).projection.messages.find((m) => m.body === "you two: check fix.diff")!;
     expect(msg.to).toEqual(["Antigravity background"]);
+    expect((await readDelegate(roomDir, helper.member_id))?.task).toContain("you two: check fix.diff");
+
+    expect((await readDelegate(roomDir, helper.member_id))?.mode).toBe("plan");
+    // Asked for again from a chat: still read-only, and it keeps the folder it was given.
+    const sub = join(home, "sub");
+    await mkdir(sub, { recursive: true });
+    const recNow = (await readDelegate(roomDir, helper.member_id))!;
+    await writeDelegate(roomDir, { ...recNow, cwd: sub, mode: "act" });
+    process.env["HANDIN_CLI_ENTRY"] = entry;
+    try {
+      await claude("handin_post", { member_id: a["member_id"], body: "you two: check fix.diff", helper: "antigravity" });
+    } finally {
+      delete process.env["HANDIN_CLI_ENTRY"];
+    }
+    expect((await readDelegate(roomDir, helper.member_id))?.cwd).toBe(sub);
+    expect((await readDelegate(roomDir, helper.member_id))?.mode).toBe("plan");
+    // A message that fails the checks starts nothing.
+    process.env["HANDIN_CLI_ENTRY"] = entry;
+    try {
+      const refused = await claude("handin_post", { member_id: a["member_id"], body: "key " + "sk-ant-" + "B".repeat(30), helper: "antigravity" });
+      expect(refused["ok"]).toBe(false);
+    } finally {
+      delete process.env["HANDIN_CLI_ENTRY"];
+    }
     expect((await readDelegate(roomDir, helper.member_id))?.task).toContain("you two: check fix.diff");
 
     const agy = fakeAgy(["fix.diff looks right."]);

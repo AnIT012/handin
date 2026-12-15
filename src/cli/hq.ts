@@ -316,14 +316,20 @@ export async function handOn(roomDir: string, rec: HqRecord): Promise<HqRecord> 
   const { projection } = await loadChat(roomDir);
   let next = { ...rec, seats: { ...(rec.seats ?? {}) } };
   let through = rec.handed_through ?? 0;
+  // Rooms the user named in their latest own message (Duet's file). The commander may hand on
+  // only to those: an answer brought back from another room can never send it somewhere new.
+  let named = new Set<string>();
   for (const m of projection.messages) {
+    if (m.author === "human" && m.member_id === rec.duet_member_id) {
+      named = new Set([...m.body.matchAll(/#[0-9A-Z]{4}/g)].map((x) => x[0]));
+    }
     if (m.seq <= through) continue;
     through = m.seq;
     if (m.member_id !== rec.commander_member_id) continue;
     for (const hit of m.body.matchAll(HAND_ON_RE)) {
       const code = hit[1]!;
       const body = hit[2]!.trim();
-      if (code === rec.code || !body) continue;
+      if (code === rec.code || !body || !named.has(code)) continue;
       let seat = next.seats[code];
       if (seat && !(await seatOpen(seat))) seat = undefined;
       if (!seat) {

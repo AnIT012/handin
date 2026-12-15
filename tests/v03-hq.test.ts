@@ -148,11 +148,12 @@ describe("handin hq (Duet's window in Dropbox)", () => {
   it("hands the commander's @#CODE lines to that room as HQ, and brings answers to HQ back for Duet", async () => {
     const claude = await agent();
     const dbg = await claude("handin_join", { name: "Claude", client: "claude-code", topic: "[debug] token freeze" });
+    const other = await (await agent())("handin_join", { name: "Other", client: "claude-code", topic: "[design] other" });
     await claude("handin_post", { member_id: dbg["member_id"], body: "earlier chatter, not for HQ" });
     const hq = await setupHq({ dir: box, cwd: home });
     const runAgy: RunAgy = async () => ({
       conversationId: "conv-hq",
-      response: `Passing it on.\n@${dbg["code"]} Please check the refresh timer and answer HQ.\n@${hq.code} never to itself`,
+      response: `Passing it on.\n@${dbg["code"]} Please check the refresh timer and answer HQ.\n@${hq.code} never to itself\n@${other["code"]} a room the user never named`,
     });
     const running = runHq({ code: hq.code, runAgy, pollMs: 50 });
     // Duet's own @ lines are not handed on: only the commander's.
@@ -171,6 +172,7 @@ describe("handin hq (Duet's window in Dropbox)", () => {
     expect(back[0]!["body"]).toContain(`From Claude in ${dbg["code"]}`);
     await new Promise((r) => setTimeout(r, 300));
     expect((await roomMessages(hq.code)).filter((m) => m["from"] === "Rooms")).toHaveLength(1); // once, and not the note to all
+    expect((await roomMessages(other["code"])).some((m) => m["from"] === "HQ")).toBe(false); // never named by the user
 
     const duet = await agent();
     await duet("handin_leave", { member_id: hq.duet_member_id, close_room: true });
