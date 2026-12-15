@@ -432,7 +432,9 @@ async function cmdZeroSetup(parsed: ParsedArgs): Promise<void> {
   }
   if (verbose) console.log("");
   const guide = firstRunGuide(wired);
-  if (dryRun && wired.length > 0) guide[0] = guide[0]!.replace("1. Connected:", "1. (dry run, nothing changed) Would connect:");
+  if (dryRun && wired.length > 0) {
+    guide[0] = guide[0]!.replace("1. Connected:", "1. (dry run, nothing changed) Would connect:").replace("1. つなぎました：", "1. （試しに実行、何も変えていません）つなぐ予定：");
+  }
   for (const line of guide) console.log(line);
 }
 

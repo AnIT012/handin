@@ -432,11 +432,23 @@ describe("v0.3 user-facing text: plain words, no internal ids", () => {
 
   it("first-run guide is three plain lines", async () => {
     const { firstRunGuide } = await import("../src/cli/onboarding.js");
-    const lines = firstRunGuide(["Claude Code", "Antigravity"]);
+    const lines = firstRunGuide(["Claude Code", "Antigravity"], false);
     expect(lines).toHaveLength(3);
     expect(lines[0]).toBe("1. Connected: Claude Code, Antigravity. Restart those apps once.");
+    // Asking another AI from the chat you are in comes before rooms, naming an app that is connected.
+    expect(lines[1]).toContain('"Ask Antigravity to look at this too."');
+    expect(lines[2]).toContain("room");
     expect(lines.join("\n")).not.toMatch(/member_id|handin_|MCP|config/i);
-    expect(firstRunGuide([])).toHaveLength(3);
+    expect(firstRunGuide([], false)).toHaveLength(3);
+    // A Japanese PC gets the same three lines in Japanese.
+    const ja = firstRunGuide(["Claude Code", "Codex"], true);
+    expect(ja).toHaveLength(3);
+    expect(ja[1]).toContain("「Codex にも見てもらって」");
+    expect(ja[0]).toContain("/hooks");
+    expect(ja.join("\n")).not.toMatch(/member_id|handin_|MCP|config|[A-Za-z]{3,} [a-z]{3,} [a-z]{3,}/);
+    const { prefersJapanese } = await import("../src/cli/onboarding.js");
+    expect(prefersJapanese({ LANG: "ja_JP.UTF-8" })).toBe(true);
+    expect(prefersJapanese({ LANG: "en_US.UTF-8" })).toBe(false);
   });
 });
 

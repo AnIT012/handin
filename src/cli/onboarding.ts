@@ -17,8 +17,39 @@ export function buildAgentsMdSnippet(roomName: string): string {
   ].join("\n");
 }
 
-/** The whole first-run experience: three lines, no paths, no jargon. */
-export function firstRunGuide(wiredLabels: readonly string[]): string[] {
+/** Japanese when the PC is set to Japanese (LANG on macOS/Linux, the system locale on Windows). */
+export function prefersJapanese(env: NodeJS.ProcessEnv = process.env): boolean {
+  const lang = env["LC_ALL"] || env["LC_MESSAGES"] || env["LANG"] || "";
+  if (lang) return /^ja/i.test(lang);
+  try {
+    return /^ja/i.test(Intl.DateTimeFormat().resolvedOptions().locale);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The whole first-run experience: three lines, no paths, no jargon. Asking another AI from the chat
+ * you are in comes first: in QA it was what felt useful within a minute, while a room needs a second
+ * chat to be poked before its answers arrive.
+ */
+export function firstRunGuide(wiredLabels: readonly string[], ja = prefersJapanese()): string[] {
+  const other = wiredLabels.includes("Codex") ? "Codex" : wiredLabels.includes("Antigravity") ? "Antigravity" : "Codex";
+  if (ja) {
+    if (wiredLabels.length === 0) {
+      return [
+        "この PC に対応する AI アプリが見つかりませんでした（Claude・Antigravity・Cursor・Codex）。",
+        "どれかを入れてから、もう一度 `npx handin` を実行してください。",
+        "詳しく見る：`npx handin --verbose`",
+      ];
+    }
+    return [
+      `1. つなぎました：${wiredLabels.join("、")}。それぞれ一度だけ開き直してください。` +
+        (wiredLabels.includes("Codex") ? "Codex では、/hooks で handin のフックを一度だけ許可してください。" : ""),
+      `2. 今のチャットで「${other} にも見てもらって」と言うと、裏で ${other} が読んで、1 分ほどでそのチャットに答えます。`,
+      "3. 2 つのチャットで話し合わせたい時は「handin のルームを開いて」と言い、出てきた #K7M4 のようなコードをもう片方のチャットに貼ります。",
+    ];
+  }
   if (wiredLabels.length === 0) {
     return [
       "No supported AI app was found on this computer (Claude, Antigravity, Cursor, Codex).",
@@ -30,8 +61,8 @@ export function firstRunGuide(wiredLabels: readonly string[]): string[] {
     // Codex runs a new hook only after the user trusts it, and says nothing when one is waiting.
     `1. Connected: ${wiredLabels.join(", ")}. Restart those apps once.` +
       (wiredLabels.includes("Codex") ? " In Codex, also trust handin's hook once under /hooks." : ""),
-    '2. In one AI chat, say: "Open a handin room for this."  It replies with a code like #K7M4.',
-    "3. Paste that code into your other AI chat. Now they can talk, and you can step in from either chat.",
+    `2. In the chat you are in, say: "Ask ${other} to look at this too." ${other} reads the project in the background and answers there in about a minute.`,
+    '3. To have two chats talk it over, say "Open a handin room for this" and paste the code it gives (like #K7M4) into your other chat.',
   ];
 }
 

@@ -405,7 +405,12 @@ export function claudeRunner(claudePath: string, timeoutS = 600, pre: string[] =
           // Seen live: the desktop app's own copy is not signed in for use outside the app.
           if (/authenticat|log ?in|oauth|api key/i.test(why)) {
             console.error(`claude: ${why}`);
-            return reject(new HelperRefusal("Claude Code is not signed in for background use on this PC. Run claude once in a terminal and sign in, then ask again."));
+            // Not a dead end: say which other helper can answer right now.
+            const msg = "Claude Code is not signed in for background use on this PC. Run claude once in a terminal and sign in, then ask again.";
+            return void findCodex().then(
+              (codex) => reject(new HelperRefusal(`${msg} ${codex ? "Codex or Antigravity" : "Antigravity"} can answer instead: ask again with that helper.`)),
+              () => reject(new HelperRefusal(msg)),
+            );
           }
           reject(new Error(`claude failed (exit ${code}): ${why}`));
         }
