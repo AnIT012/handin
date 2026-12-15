@@ -284,7 +284,7 @@ async function wireOneConfig(
 
 export type HookClientId = "claude-code" | "antigravity";
 
-export const HOOK_TIMEOUT_S: Record<HookClientId, number> = { "claude-code": 600, antigravity: 600 };
+export const HOOK_TIMEOUT_S: Record<HookClientId, number> = { "claude-code": 600, antigravity: 150 };
 
 /** Antigravity keeps hooks under one named entry; this is ours. */
 export const ANTIGRAVITY_HOOK_NAME = "handin-wait";

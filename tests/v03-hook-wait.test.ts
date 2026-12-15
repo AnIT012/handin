@@ -245,7 +245,8 @@ describe("handin hook-wait", () => {
   });
 
   it("finds an Antigravity chat's seat from its recent join and wakes it", async () => {
-    const { claude, a, b } = await twoChats();
+    const { claude, anti, a, b } = await twoChats();
+    await anti("handin_post", { member_id: b["member_id"], body: "what do you think?", to: ["Claude"] });
     const input = JSON.stringify({ conversationId: "conv-1", terminationReason: "NO_TOOL_CALL", executionNum: 0 });
     const waiting = runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 });
     await new Promise((r) => setTimeout(r, 300));
@@ -286,7 +287,8 @@ describe("handin hook-wait", () => {
   });
 
   it("still finds an Antigravity seat when the app also sends a transcript in its own layout", async () => {
-    const { claude, a, b } = await twoChats();
+    const { claude, anti, a, b } = await twoChats();
+    await anti("handin_post", { member_id: b["member_id"], body: "what do you think?", to: ["Claude"] });
     const transcript = await transcriptWith(null);
     const input = JSON.stringify({ conversationId: "conv-5", terminationReason: "NO_TOOL_CALL", transcriptPath: transcript });
     const waiting = runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 });
@@ -401,7 +403,8 @@ describe("handin hook-wait", () => {
   });
 
   it("finds an Antigravity chat's seat from its own transcript even when two seats are new", async () => {
-    const { claude, a, b, code } = await twoChats();
+    const { claude, anti, a, b, code } = await twoChats();
+    await anti("handin_post", { member_id: b["member_id"], body: "what do you think?", to: ["Claude"] });
     const other = await agent();
     await other("handin_join", { name: "Antigravity-2", client: "antigravity", code });
     const dir = await tempDir("handin-transcript-");
@@ -427,6 +430,19 @@ describe("handin hook-wait", () => {
     const out = JSON.parse(await waiting) as Json;
     expect(Object.keys(out).sort()).toEqual(["decision", "reason"]);
     expect(out["reason"]).toContain(b["member_id"]);
+  });
+
+  it("lets an Antigravity chat go at once when it is not waiting for an answer, since its user cannot be seen", async () => {
+    const { anti, b } = await twoChats();
+    const input = JSON.stringify({ conversationId: "conv-8", terminationReason: "NO_TOOL_CALL" });
+    let started = Date.now();
+    expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 })).toBe("{}");
+    expect(Date.now() - started).toBeLessThan(1500);
+    // Its own last message closed the exchange: still let go at once.
+    await anti("handin_post", { member_id: b["member_id"], body: "thanks, all done", to: ["Claude"], done: true });
+    started = Date.now();
+    expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 })).toBe("{}");
+    expect(Date.now() - started).toBeLessThan(1500);
   });
 
   it("never holds back an Antigravity chat the user stopped", async () => {
@@ -504,7 +520,7 @@ describe("wiring the Stop hook", () => {
   it("adds a named Antigravity hook next to other hooks", () => {
     const out = upsertAntigravityStopHook({ "my-hook": { Stop: [] } }, "c");
     expect(out["my-hook"]).toEqual({ Stop: [] });
-    expect(out["handin-wait"]).toEqual({ Stop: [{ type: "command", command: "c", timeout: 600 }] });
+    expect(out["handin-wait"]).toEqual({ Stop: [{ type: "command", command: "c", timeout: 150 }] });
   });
 
   it("writes the file with a backup", async () => {

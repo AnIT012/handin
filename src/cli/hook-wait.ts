@@ -227,6 +227,33 @@ export async function checkSeat(memberId: string, wokenThrough = 0): Promise<Sea
   }
 }
 
+/**
+ * Antigravity keeps the user's new messages out of the transcript while its Stop hook runs, so
+ * the hook cannot see the user and must not hold the chat for long. It holds an Antigravity chat
+ * only while that chat's own last room message asks for an answer that has not come yet.
+ */
+export const ANTIGRAVITY_MAX_HOLD_MS = 120 * 1000;
+
+export async function awaitingAnswer(memberId: string): Promise<boolean> {
+  try {
+    const { roomDir, meta } = await openGroupRoom(memberId);
+    const { projection } = await loadChat(roomDir, meta);
+    const msgs = projection.messages;
+    let mine = -1;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i]!.member_id === memberId) {
+        mine = i;
+        break;
+      }
+    }
+    if (mine < 0 || msgs[mine]!.done) return false;
+    // Someone answered already: the wake check below handles it.
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The room messages a wake-up carried, read back from the room. */
 async function deliveredLines(memberId: string, seqs: readonly number[]): Promise<RoomLine[]> {
   if (seqs.length === 0) return [];
@@ -329,7 +356,14 @@ export async function runHookWait(params: {
     // The user writing to this chat directly ends the wait at once, so their message is not held.
     const transcriptPath = str(input, "transcript_path", "transcriptPath");
     let watchedSize = transcriptPath ? (await userMessageQueued(transcriptPath, Number.MAX_SAFE_INTEGER)).size : 0;
-    const deadline = Date.now() + Math.max(0, params.maxWaitMs);
+    let maxWaitMs = Math.max(0, params.maxWaitMs);
+    if (client === "antigravity") {
+      // An unanswered question of its own may still wake it at once below; otherwise let go.
+      const first = await checkSeat(seat.memberId, record.seq);
+      if (first.kind !== "wake" && !(await awaitingAnswer(seat.memberId))) return stop;
+      maxWaitMs = Math.min(maxWaitMs, ANTIGRAVITY_MAX_HOLD_MS);
+    }
+    const deadline = Date.now() + maxWaitMs;
     const pollMs = params.pollMs ?? 1000;
     let lastCount = -1;
     for (;;) {
