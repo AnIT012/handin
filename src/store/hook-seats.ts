@@ -1,6 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { registryFilePath } from "./room-registry.js";
+import { atomicWriteFile } from "./folder-store.js";
 
 /**
  * Which room seat belongs to which open chat, for the Stop hook.
@@ -19,6 +20,8 @@ export interface PendingSeat {
 export interface SeatBinding {
   member_id: string;
   at: number;
+  /** Every seat this chat has used (design room, debug room...), so a long chat keeps watching them all. */
+  held?: string[];
 }
 
 /** What the hook last did for a chat: the newest message it woke the chat for, and so on. */
@@ -69,9 +72,7 @@ async function writeSeats(doc: SeatsDoc): Promise<void> {
     .sort((a, b) => b[1].at - a[1].at)
     .slice(0, MAX_BINDINGS);
   const out: SeatsDoc = { pending: doc.pending.slice(-MAX_PENDING), bindings: Object.fromEntries(bindings), wakes: Object.fromEntries(wakes) };
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmp, JSON.stringify(out, null, 2) + "\n", "utf8");
-  await rename(tmp, file);
+  await atomicWriteFile(file, JSON.stringify(out, null, 2) + "\n");
 }
 
 /** Called by handin_join: this seat may soon be claimed by the Stop hook of the same chat. */
@@ -88,7 +89,17 @@ export async function readSeatBinding(chatKey: string): Promise<SeatBinding | nu
 
 export async function bindSeat(chatKey: string, memberId: string, nowMs: number): Promise<void> {
   const doc = await readSeats();
-  doc.bindings[chatKey] = { member_id: memberId, at: nowMs };
+  const prev = doc.bindings[chatKey];
+  doc.bindings[chatKey] = { member_id: memberId, at: nowMs, ...(prev?.held ? { held: prev.held } : {}) };
+  await writeSeats(doc);
+}
+
+/** Remembers every open seat this chat holds, next to the one it used last. */
+export async function rememberHeldSeats(chatKey: string, memberIds: string[], nowMs: number): Promise<void> {
+  if (memberIds.length === 0) return;
+  const doc = await readSeats();
+  const prev = doc.bindings[chatKey];
+  doc.bindings[chatKey] = { member_id: prev?.member_id ?? memberIds[0]!, at: nowMs, held: memberIds };
   await writeSeats(doc);
 }
 
@@ -124,13 +135,19 @@ export async function unclaimedPendingSeats(
 }
 
 /** The hook's record for this chat in this seat, or null. */
+/** One record per chat and seat: a chat in two rooms keeps both, whichever room it used last. */
+function wakeKey(chatKey: string, memberId: string): string {
+  return `${chatKey}|${memberId}`;
+}
+
 export async function readWake(chatKey: string, memberId: string): Promise<WakeRecord | null> {
-  const w = (await readSeats()).wakes[chatKey];
+  const doc = await readSeats();
+  const w = doc.wakes[wakeKey(chatKey, memberId)] ?? doc.wakes[chatKey]; // the second: records from before
   return w && w.member_id === memberId ? w : null;
 }
 
 export async function writeWake(chatKey: string, record: WakeRecord): Promise<void> {
   const doc = await readSeats();
-  doc.wakes[chatKey] = record;
+  doc.wakes[wakeKey(chatKey, record.member_id)] = record;
   await writeSeats(doc);
 }

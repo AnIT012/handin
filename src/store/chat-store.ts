@@ -33,6 +33,8 @@ export interface GroupRoomMeta {
   human_label: string;
   created_at: number;
   policy: ChatPolicy;
+  /** The project the room belongs to (the folder it was opened from), so rooms can be grouped by it. */
+  project?: string | null;
 }
 
 export class ChatStoreError extends Error {
@@ -78,6 +80,7 @@ export interface CreateGroupRoomOptions {
   workspaceDir?: string | null;
   policy?: Partial<ChatPolicy>;
   humanLabel?: string | null;
+  project?: string | null;
   nowMs?: number;
 }
 
@@ -104,6 +107,7 @@ export async function createGroupRoom(
     human_label: options.humanLabel?.trim() || DEFAULT_HUMAN_LABEL,
     created_at: nowMs,
     policy: { ...DEFAULT_CHAT_POLICY, ...(options.policy ?? {}) },
+    project: options.project?.trim() || null,
   };
   await atomicWriteFile(join(roomDir, "room.json"), JSON.stringify(meta, null, 2) + "\n");
   await registerRoomEntry({
@@ -298,6 +302,17 @@ export async function writeCursor(
   await atomicWriteFile(join(roomDir, "cursors", `${memberId}.json`), JSON.stringify(next) + "\n");
 }
 
+/**
+ * Puts a member's cursor back to exactly this seq. Only for a member that posts without reading
+ * (the background partner): posting marks everything up to then as read, including messages its
+ * agent never saw.
+ */
+export async function rewindCursor(roomDir: string, memberId: string, lastReadSeq: number, nowMs: number = Date.now()): Promise<void> {
+  await mkdir(join(roomDir, "cursors"), { recursive: true });
+  const next: CursorDoc = { last_read_seq: lastReadSeq, last_seen_at: nowMs };
+  await atomicWriteFile(join(roomDir, "cursors", `${memberId}.json`), JSON.stringify(next) + "\n");
+}
+
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
 /** Binary attachments are only accepted for these (screenshots, PDFs); other binaries cannot be scanned. */
@@ -388,6 +403,8 @@ export interface GroupRoomSummary {
   last_message: string | null;
   updated_at: number;
   kind: "group" | "legacy";
+  /** The room's project (null for rooms opened before it was kept). */
+  project: string | null;
 }
 
 /** Lists rooms known to this machine (newest first); legacy v0.2 sessions are flagged. */
@@ -396,8 +413,9 @@ export async function listRooms(query?: string): Promise<GroupRoomSummary[]> {
   const q = query?.trim().toLowerCase() ?? "";
   const out: GroupRoomSummary[] = [];
   for (const r of [...reg.rooms].sort((a, b) => b.updated_at - a.updated_at)) {
-    const kind = await roomKind(r);
-    if (!kind) continue;
+    const found = await roomKind(r);
+    if (!found) continue;
+    const { kind } = found;
     const summary: GroupRoomSummary = {
       code: formatCode(r.code),
       name: r.name,
@@ -406,9 +424,10 @@ export async function listRooms(query?: string): Promise<GroupRoomSummary[]> {
       last_message: r.last_summary ?? null,
       updated_at: r.updated_at,
       kind,
+      project: found.project,
     };
     if (q) {
-      const haystack = [summary.code, summary.name, summary.topic ?? "", summary.last_message ?? "", ...summary.members]
+      const haystack = [summary.code, summary.name, summary.project ?? "", summary.topic ?? "", summary.last_message ?? "", ...summary.members]
         .join("\n")
         .toLowerCase();
       let hit = haystack.includes(q);
@@ -423,11 +442,12 @@ export async function listRooms(query?: string): Promise<GroupRoomSummary[]> {
   return out;
 }
 
-async function roomKind(r: RegisteredRoom): Promise<"group" | "legacy" | null> {
+async function roomKind(r: RegisteredRoom): Promise<{ kind: "group" | "legacy"; project: string | null } | null> {
   try {
-    const raw = JSON.parse(await readFile(join(r.room_dir, "room.json"), "utf8")) as { kind?: string };
-    return raw.kind === GROUP_ROOM_KIND ? "group" : "legacy";
+    const raw = JSON.parse(await readFile(join(r.room_dir, "room.json"), "utf8")) as { kind?: string; project?: unknown };
+    return { kind: raw.kind === GROUP_ROOM_KIND ? "group" : "legacy", project: typeof raw.project === "string" && raw.project ? raw.project : null };
   } catch {
     return null;
   }
 }
+

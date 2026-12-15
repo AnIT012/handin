@@ -1,10 +1,12 @@
+import { memberReach, type MemberReach } from "./presence.js";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { type FSWatcher } from "node:fs";
 import { safeWatch } from "../store/safe-watch.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { open as openFile, realpath } from "node:fs/promises";
+import { extname, join, sep } from "node:path";
 import {
   activeMembers,
   attachmentDisplayName,
@@ -35,6 +37,31 @@ export interface ViewMember {
   chat_title: string | null;
   active: boolean;
   last_activity: number;
+  /** How a message reaches it now; the last activity time is only a footnote to this. */
+  reach: MemberReach;
+}
+
+export type FileKind = "image" | "text" | "pdf" | "other";
+export interface ViewFile {
+  id: string;
+  name: string;
+  kind: FileKind;
+}
+
+const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
+// Shown as text, never run or drawn: .svg and .html are here on purpose (an SVG drawn as an image could carry script).
+const TEXT_EXTS = new Set(
+  ".md .markdown .txt .log .csv .tsv .json .jsonl .yaml .yml .toml .ini .env.example .xml .svg .html .htm .css .scss .js .mjs .cjs .ts .tsx .jsx .py .rb .go .rs .java .kt .swift .c .h .cpp .hpp .cs .php .sh .bash .zsh .ps1 .bat .sql .diff .patch .lua .r .dart .vue .svelte".split(" "),
+);
+/** Text previews stop here; the page says the rest was left out. */
+export const TEXT_PREVIEW_BYTES = 256 * 1024;
+
+export function fileKind(id: string): FileKind {
+  const ext = extname(id).toLowerCase();
+  if (IMAGE_TYPES[ext]) return "image";
+  if (ext === ".pdf") return "pdf";
+  if (TEXT_EXTS.has(ext) || !ext) return "text";
+  return "other";
 }
 
 export interface ViewMessage {
@@ -45,6 +72,8 @@ export interface ViewMessage {
   to: string;
   body: string;
   attachments: string[];
+  /** The same attachments, for preview: `id` is the stored file name, served by /api/rooms/<code>/files/<id>. */
+  files: ViewFile[];
   done: boolean;
   at: number;
 }
@@ -62,6 +91,8 @@ export interface ViewRoomSummary {
   names: string[];
   /** The AIs have used up their turns and are waiting for the human. */
   waiting_for_you: boolean;
+  /** The project the room belongs to (older rooms: the one most members are in); rooms are grouped by it. */
+  project: string | null;
 }
 
 export interface ViewRoomDetail {
@@ -87,9 +118,16 @@ async function memberViews(roomDir: string, proj: ChatProjection, nowMs: number)
       chat_title: m.chat_title,
       active: nowMs - last < ACTIVE_WINDOW_MS,
       last_activity: last,
+      reach: await memberReach(roomDir, m.member_id, nowMs, m.client),
     });
   }
   return out;
+}
+
+function mostCommon(values: Array<string | null>): string | null {
+  const counts = new Map<string, number>();
+  for (const v of values) if (v) counts.set(v, (counts.get(v) ?? 0) + 1);
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 }
 
 function topicOf(meta: GroupRoomMeta): string {
@@ -114,6 +152,7 @@ export async function viewRooms(nowMs = Date.now()): Promise<ViewRoomSummary[]> 
         who: members.map((m) => (m.project ? `${m.name} · ${m.project}` : m.name)).join(", "),
         names: members.map((m) => m.name),
         waiting_for_you: !closed && remainingAiTurns(projection, meta.policy) === 0,
+        project: meta.project ?? mostCommon(members.map((m) => m.project)),
       });
     } catch {
       // A room that cannot be read is left out of the list.
@@ -127,6 +166,59 @@ function statusLine(proj: ChatProjection, meta: GroupRoomMeta): string {
   const left = remainingAiTurns(proj, meta.policy);
   if (left === 0) return "The AIs are waiting for you to say something.";
   return `${left} more AI ${left === 1 ? "reply" : "replies"} before they wait for you.`;
+}
+
+/**
+ * Sends one attachment of a room. Only a file that a message in the room carries, only from that
+ * room's artifacts/ folder (checked again after resolving links), never drawn or run by the browser:
+ * images as images, text (SVG and HTML included) as plain text, the rest as a download, all with
+ * nosniff and a sandboxing CSP.
+ */
+export async function sendRoomFile(res: ServerResponse, code: string, id: string): Promise<void> {
+  const notFound = () => sendJson(res, 404, { ok: false, message: "Not found" });
+  let roomDir: string;
+  try {
+    const opened = await openGroupRoom(code);
+    roomDir = opened.roomDir;
+    const { projection } = await loadChat(roomDir, opened.meta);
+    const carried = projection.messages.some((m) => m.attachments.some((p) => (p.split(/[/\\]/).pop() ?? p) === id));
+    if (!carried) return notFound();
+  } catch {
+    return notFound();
+  }
+  let full: string;
+  try {
+    const dir = await realpath(join(roomDir, "artifacts"));
+    full = await realpath(join(dir, id));
+    if (!full.startsWith(dir + sep)) return notFound();
+  } catch {
+    return notFound();
+  }
+  const kind = fileKind(id);
+  const handle = await openFile(full, "r");
+  try {
+    const size = (await handle.stat()).size;
+    const limit = kind === "text" ? Math.min(size, TEXT_PREVIEW_BYTES) : size;
+    const buf = Buffer.alloc(limit);
+    await handle.read(buf, 0, limit, 0);
+    const headers: Record<string, string> = {
+      ...SECURITY_HEADERS,
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+      "Content-Length": String(limit),
+    };
+    if (kind === "image") headers["Content-Type"] = IMAGE_TYPES[extname(id).toLowerCase()]!;
+    else if (kind === "text") {
+      headers["Content-Type"] = "text/plain; charset=utf-8";
+      if (limit < size) headers["X-Handin-Truncated"] = String(size);
+    } else {
+      headers["Content-Type"] = kind === "pdf" ? "application/pdf" : "application/octet-stream";
+      headers["Content-Disposition"] = `attachment; filename="${attachmentDisplayName(id).replace(/[^A-Za-z0-9._-]/g, "_")}"`;
+    }
+    res.writeHead(200, headers);
+    res.end(buf);
+  } finally {
+    await handle.close();
+  }
 }
 
 export async function viewRoom(code: string, nowMs = Date.now()): Promise<ViewRoomDetail> {
@@ -145,6 +237,10 @@ export async function viewRoom(code: string, nowMs = Date.now()): Promise<ViewRo
       to: m.to.includes("all") ? "everyone" : m.to.join(", "),
       body: m.body,
       attachments: m.attachments.map(attachmentDisplayName),
+      files: m.attachments.map((p) => {
+        const id = p.split(/[/\\]/).pop() ?? p;
+        return { id, name: attachmentDisplayName(p), kind: fileKind(id) };
+      }),
       done: m.done,
       at: m.at,
     })),
@@ -237,6 +333,18 @@ async function wakeMember(code: string, name: string, cliPath: string, allowLaun
     invite,
     message: `Paste this into the ${member.name} chat to bring it back.`,
   };
+}
+
+async function reopenRoom(code: string): Promise<void> {
+  const { roomDir, meta } = await openGroupRoom(code);
+  const nowMs = Date.now();
+  await appendChatEvent(roomDir, meta, {
+    kind: "room_reopened",
+    event_id: makeId("evt", nowMs),
+    at: nowMs,
+    member_id: null,
+    reason: "Reopened from handin view",
+  });
 }
 
 async function closeRoom(code: string): Promise<void> {
@@ -343,7 +451,7 @@ export async function startViewServer(options: ViewServerOptions): Promise<ViewS
       res.writeHead(200, {
         ...SECURITY_HEADERS,
         "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       });
       res.end(renderViewHtml(token, nonce));
       return;
@@ -367,7 +475,20 @@ export async function startViewServer(options: ViewServerOptions): Promise<ViewS
       return;
     }
 
-    const m = /^\/api\/rooms\/([^/]+)(\/stream|\/wake|\/close)?$/.exec(url.pathname);
+    // An attachment of this room, only one that a message in it carries, read from its artifacts/ folder.
+    const f = /^\/api\/rooms\/([^/]+)\/files\/([^/]+)$/.exec(url.pathname);
+    if (req.method === "GET" && f) {
+      const fc = CODE_RE.exec(decodeURIComponent(f[1]!));
+      const id = decodeURIComponent(f[2]!);
+      if (!fc || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/.test(id)) {
+        sendJson(res, 404, { ok: false, message: "Not found" });
+        return;
+      }
+      await sendRoomFile(res, `#${fc[1]!.toUpperCase()}`, id);
+      return;
+    }
+
+    const m = /^\/api\/rooms\/([^/]+)(\/stream|\/wake|\/close|\/reopen)?$/.exec(url.pathname);
     const codeMatch = m ? CODE_RE.exec(decodeURIComponent(m[1]!)) : null;
     if (!m || !codeMatch) {
       sendJson(res, 404, { ok: false, message: "Not found" });
@@ -433,6 +554,12 @@ export async function startViewServer(options: ViewServerOptions): Promise<ViewS
       const remote = req.socket.remoteAddress ?? "";
       const local = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
       sendJson(res, 200, await wakeMember(code, name, options.cliPath, local));
+      return;
+    }
+
+    if (req.method === "POST" && action === "/reopen") {
+      await reopenRoom(code);
+      sendJson(res, 200, { ok: true });
       return;
     }
 
@@ -512,27 +639,33 @@ export const VIEW_SCRIPT = `
   var lang = (navigator && navigator.language ? String(navigator.language) : "").toLowerCase();
   var JA = lang.indexOf("ja") === 0;
   var T = JA ? {
-    active: "\\u52d5\\u3044\\u3066\\u3044\\u308b\\u90e8\\u5c4b",
-    earlier: "\\u524d\\u306e\\u90e8\\u5c4b",
-    empty: "\\u307e\\u3060\\u90e8\\u5c4b\\u304c\\u3042\\u308a\\u307e\\u305b\\u3093\\u3002AI \\u306e\\u30c1\\u30e3\\u30c3\\u30c8\\u304b\\u3089\\u958b\\u3051\\u307e\\u3059\\u3002",
-    pick: "\\u5de6\\u306e\\u4e00\\u89a7\\u304b\\u3089\\u90e8\\u5c4b\\u3092\\u9078\\u3093\\u3067\\u304f\\u3060\\u3055\\u3044\\u3002",
-    nothing: "\\u3053\\u306e\\u90e8\\u5c4b\\u3067\\u306f\\u3001\\u307e\\u3060\\u8ab0\\u3082\\u8a71\\u3057\\u3066\\u3044\\u307e\\u305b\\u3093\\u3002",
+    active: "\\u52d5\\u3044\\u3066\\u3044\\u308b\\u30eb\\u30fc\\u30e0",
+    earlier: "\\u524d\\u306e\\u30eb\\u30fc\\u30e0",
+    noProject: "\\u305d\\u306e\\u4ed6",
+    empty: "\\u307e\\u3060\\u30eb\\u30fc\\u30e0\\u304c\\u3042\\u308a\\u307e\\u305b\\u3093\\u3002AI \\u306e\\u30c1\\u30e3\\u30c3\\u30c8\\u304b\\u3089\\u958b\\u3051\\u307e\\u3059\\u3002",
+    pick: "\\u5de6\\u306e\\u4e00\\u89a7\\u304b\\u3089\\u30eb\\u30fc\\u30e0\\u3092\\u9078\\u3093\\u3067\\u304f\\u3060\\u3055\\u3044\\u3002",
+    closeView: "\\u9589\\u3058\\u308b", loading: "\\u8aad\\u307f\\u8fbc\\u307f\\u4e2d\\u2026", fileFailed: "\\u3053\\u306e\\u30d5\\u30a1\\u30a4\\u30eb\\u3092\\u958b\\u3051\\u307e\\u305b\\u3093\\u3067\\u3057\\u305f", cut: "\\u9577\\u3044\\u306e\\u3067\\u3001\\u5148\\u982d\\u306e 256KB \\u3060\\u3051\\u8868\\u793a\\u3057\\u3066\\u3044\\u307e\\u3059",
+    rooms: "\\u30eb\\u30fc\\u30e0\\u306e\\u4e00\\u89a7", closeList: "\\u4e00\\u89a7\\u3092\\u9589\\u3058\\u308b",
+    nothing: "\\u3053\\u306e\\u30eb\\u30fc\\u30e0\\u3067\\u306f\\u3001\\u307e\\u3060\\u8ab0\\u3082\\u8a71\\u3057\\u3066\\u3044\\u307e\\u305b\\u3093\\u3002",
     you: "\\u3042\\u306a\\u305f",
     everyone: "\\u5168\\u54e1",
     fromChat: function (n) { return n + " \\u306e\\u30c1\\u30e3\\u30c3\\u30c8\\u304b\\u3089"; },
     here: function (names) { return names.join("\\u30fb") + " \\u304c\\u53c2\\u52a0\\u4e2d"; },
     yourTurn: "\\u3042\\u306a\\u305f\\u306e\\u756a\\u3067\\u3059",
     left: function (n) { return ["\\u3042\\u3068 " + n + " \\u56de", "\\u3067\\u3042\\u306a\\u305f\\u306e\\u756a\\u3067\\u3059"]; },
-    closedRoom: "\\u3053\\u306e\\u90e8\\u5c4b\\u306f\\u9589\\u3058\\u3066\\u3044\\u307e\\u3059",
+    closedRoom: "\\u3053\\u306e\\u30eb\\u30fc\\u30e0\\u306f\\u9589\\u3058\\u3066\\u3044\\u307e\\u3059",
     closedAgo: function (a) { return a + "\\u306b\\u9589\\u3058\\u307e\\u3057\\u305f"; },
     live: "\\u81ea\\u52d5\\u3067\\u66f4\\u65b0\\u4e2d",
     reconnecting: "\\u3064\\u306a\\u304e\\u76f4\\u3057\\u3066\\u3044\\u307e\\u3059",
     connecting: "\\u3064\\u306a\\u3044\\u3067\\u3044\\u307e\\u3059",
+    reach: { listening: "\\u3059\\u3050\\u8aad\\u307f\\u307e\\u3059", thinking: "\\u8003\\u3048\\u4e2d", dropbox: "Dropbox \\u7d4c\\u7531\\u3067\\u5c4a\\u304d\\u307e\\u3059", background: "\\u88cf\\u3067\\u5f85\\u6a5f\\u4e2d", next_input: "\\u6b21\\u306b\\u8a71\\u3057\\u304b\\u3051\\u305f\\u6642\\u306b\\u5c4a\\u304d\\u307e\\u3059" },
+    seen: function (a) { return "\\u6700\\u7d42\\u78ba\\u8a8d " + a; },
     activeNow: "\\u3044\\u307e\\u52d5\\u3044\\u3066\\u3044\\u307e\\u3059",
     idle: "\\u6b62\\u307e\\u3063\\u3066\\u3044\\u307e\\u3059",
     wake: "\\u547c\\u3073\\u623b\\u3059",
-    close: "\\u90e8\\u5c4b\\u3092\\u9589\\u3058\\u308b",
-    closeAsk: function (c) { return c + " \\u3092\\u5168\\u54e1\\u5206\\u9589\\u3058\\u307e\\u3059\\u304b\\uff1f\\u4e2d\\u306e AI \\u306f\\u5f85\\u3064\\u306e\\u3092\\u3084\\u3081\\u307e\\u3059\\u3002"; },
+    close: "\\u3053\\u306e\\u30eb\\u30fc\\u30e0\\u3092\\u7d42\\u4e86",
+    reopen: "\\u3053\\u306e\\u30eb\\u30fc\\u30e0\\u3092\\u518d\\u958b",
+    closeAsk: function (c) { return c + " \\u3092\\u5168\\u54e1\\u5206\\u7d42\\u4e86\\u3057\\u307e\\u3059\\u304b\\uff1f\\u4e2d\\u306e AI \\u306f\\u5f85\\u3064\\u306e\\u3092\\u3084\\u3081\\u307e\\u3059\\u3002\\u4f1a\\u8a71\\u306f\\u6b8b\\u308a\\u3001\\u3042\\u3068\\u304b\\u3089\\u300c\\u3053\\u306e\\u30eb\\u30fc\\u30e0\\u3092\\u518d\\u958b\\u300d\\u3067\\u623b\\u305b\\u307e\\u3059\\u3002"; },
     copy: "\\u30b3\\u30d4\\u30fc", copied: "\\u30b3\\u30d4\\u30fc\\u3057\\u307e\\u3057\\u305f",
     final: "\\u307e\\u3068\\u3081",
     look: "\\u898b\\u305f\\u76ee",
@@ -546,9 +679,11 @@ export const VIEW_SCRIPT = `
       return Math.floor(d / 7) + "\\u9031\\u9593\\u524d";
     }
   } : {
-    active: "Active rooms", earlier: "Earlier",
+    active: "Active rooms", earlier: "Earlier", noProject: "Other",
     empty: "No rooms yet. Open one from an AI chat.",
     pick: "Pick a room on the left.",
+    closeView: "Close", loading: "Loading\\u2026", fileFailed: "Couldn't open this file", cut: "This file is long; showing the first 256 KB",
+    rooms: "Rooms", closeList: "Close the list",
     nothing: "Nothing has been said in this room yet.",
     you: "You", everyone: "everyone",
     fromChat: function (n) { return "from " + n + "'s chat"; },
@@ -558,9 +693,12 @@ export const VIEW_SCRIPT = `
     closedRoom: "This room is closed",
     closedAgo: function (a) { return "Closed " + a; },
     live: "Updating live", reconnecting: "Reconnecting", connecting: "Connecting",
+    reach: { listening: "Reads right away", thinking: "Thinking", dropbox: "Gets it through Dropbox", background: "Standing by in the background", next_input: "Gets it when you next type in its chat" },
+    seen: function (a) { return "last seen " + a; },
     activeNow: "Active", idle: "Idle", wake: "Wake",
-    close: "Close room",
-    closeAsk: function (c) { return "Close " + c + " for everyone? The AIs in it stop waiting."; },
+    close: "End this room",
+    reopen: "Reopen this room",
+    closeAsk: function (c) { return "End " + c + " for everyone? The AIs in it stop waiting. The conversation stays, and you can reopen it from here."; },
     copy: "Copy", copied: "Copied", final: "final",
     look: "Appearance", light: "Light", dark: "Dark", auto: "Auto",
     ago: function (ms) {
@@ -581,11 +719,166 @@ export const VIEW_SCRIPT = `
     return n;
   }
   function setText(id, text) { var n = $(id); if (n) n.textContent = text; }
+  // Light formatting for message bodies, built from DOM nodes and textContent only: no HTML is ever
+  // parsed, so a message cannot inject markup. Headings, **bold**, inline code, code blocks, lists, paragraphs.
+  var BT = String.fromCharCode(96);
+  function inlineMd(parent, text) {
+    var re = new RegExp("(" + BT + "[^" + BT + "]+" + BT + ")|([*][*][^*]+[*][*])", "g");
+    var last = 0, m;
+    while ((m = re.exec(text))) {
+      if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      if (m[1]) parent.appendChild(el("code", "md-code", m[1].slice(1, -1)));
+      else parent.appendChild(el("strong", "", m[2].slice(2, -2)));
+      last = re.lastIndex;
+    }
+    if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+  function renderBody(text) {
+    var box = el("div", "msg-body md");
+    var lines = String(text).split(/\\r?\\n/);
+    var i = 0, para = null, list = null;
+    while (i < lines.length) {
+      var line = lines[i];
+      if (line.trim().indexOf(BT + BT + BT) === 0) {
+        para = null; list = null;
+        var code = [];
+        i++;
+        while (i < lines.length && lines[i].trim().indexOf(BT + BT + BT) !== 0) { code.push(lines[i]); i++; }
+        i++;
+        var pre = el("pre", "md-pre");
+        pre.appendChild(el("code", "", code.join("\\n")));
+        box.appendChild(pre);
+        continue;
+      }
+      var h = /^(#{1,6})\\s+(.*)$/.exec(line);
+      var li = /^\\s*(?:[-*・]|\\d+[.)])\\s+(.*)$/.exec(line);
+      if (h) {
+        para = null; list = null;
+        var hd = el("div", "md-h md-h" + Math.min(h[1].length, 3));
+        inlineMd(hd, h[2]);
+        box.appendChild(hd);
+      } else if (li) {
+        para = null;
+        var tag = /^\\s*\\d/.test(line) ? "OL" : "UL";
+        if (!list || list.tagName !== tag) { list = el(tag.toLowerCase(), "md-list"); box.appendChild(list); }
+        var item = el("li", "");
+        inlineMd(item, li[1]);
+        list.appendChild(item);
+      } else if (!line.trim()) {
+        para = null; list = null;
+      } else {
+        list = null;
+        if (!para) { para = el("p", "md-p"); box.appendChild(para); } else para.appendChild(document.createElement("br"));
+        inlineMd(para, line);
+      }
+      i++;
+    }
+    return box;
+  }
+
 
   function api(path, method, body) {
     var opts = { method: method || "GET", headers: { "x-handin-token": TOKEN } };
     if (body) { opts.headers["content-type"] = "application/json"; opts.body = JSON.stringify(body); }
     return fetch(path, opts).then(function (r) { return r.json(); });
+  }
+
+  // Attachments: pictures show as thumbnails, text and code open in a viewer on this page, anything
+  // else downloads. Files come from the token-guarded /files route as blobs, never as page markup.
+  var thumbs = {};
+  var viewer = null;
+  function fileUrl(f) { return "/api/rooms/" + encodeURIComponent(current) + "/files/" + encodeURIComponent(f.id); }
+  function getFile(f) {
+    return fetch(fileUrl(f), { headers: { "x-handin-token": TOKEN } }).then(function (r) {
+      if (!r.ok) throw new Error("status " + r.status);
+      return r;
+    });
+  }
+  function blobUrl(f) {
+    var key = current + "/" + f.id;
+    if (!thumbs[key]) thumbs[key] = getFile(f).then(function (r) { return r.blob(); }).then(function (b) { return URL.createObjectURL(b); });
+    return thumbs[key];
+  }
+  function closeViewer() {
+    if (!viewer) return;
+    if (viewer.parentNode) viewer.parentNode.removeChild(viewer);
+    viewer = null;
+  }
+  function openViewer(title, fill) {
+    closeViewer();
+    var box = el("div", "viewer");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
+    box.setAttribute("aria-label", title);
+    var panel = el("div", "viewer-panel");
+    var head = el("div", "viewer-head");
+    head.appendChild(el("span", "viewer-title", title));
+    var x = el("button", "viewer-close", "×");
+    x.setAttribute("aria-label", T.closeView);
+    x.addEventListener("click", closeViewer);
+    head.appendChild(x);
+    panel.appendChild(head);
+    var body = el("div", "viewer-body");
+    panel.appendChild(body);
+    box.appendChild(panel);
+    box.addEventListener("click", function (ev) { if (ev.target === box) closeViewer(); });
+    document.body.appendChild(box);
+    viewer = box;
+    x.focus();
+    fill(body);
+  }
+  function failed(body) { body.replaceChildren(el("p", "viewer-note", T.fileFailed)); }
+  function showText(f) {
+    openViewer(f.name, function (body) {
+      body.appendChild(el("p", "viewer-note", T.loading));
+      getFile(f).then(function (r) {
+        var cut = r.headers.get("x-handin-truncated");
+        return r.text().then(function (text) {
+          body.replaceChildren();
+          if (cut) body.appendChild(el("p", "viewer-note", T.cut));
+          if (/[.](md|markdown)$/i.test(f.name)) body.appendChild(renderBody(text));
+          else { var pre = el("pre", "md-pre viewer-code"); pre.appendChild(el("code", "", text)); body.appendChild(pre); }
+        });
+      }).catch(function () { failed(body); });
+    });
+  }
+  function showImage(f) {
+    openViewer(f.name, function (body) {
+      blobUrl(f).then(function (u) {
+        var img = el("img", "viewer-img");
+        img.setAttribute("alt", f.name);
+        img.src = u;
+        body.appendChild(img);
+      }).catch(function () { failed(body); });
+    });
+  }
+  function download(f) {
+    blobUrl(f).then(function (u) {
+      var a = el("a", "");
+      a.href = u;
+      a.download = f.name;
+      document.body.appendChild(a);
+      a.click();
+      a.parentNode.removeChild(a);
+    }).catch(function () { setText("notice", T.fileFailed); });
+  }
+  function fileChip(f) {
+    var b = el("button", "file kind-" + f.kind);
+    b.setAttribute("type", "button");
+    if (f.kind === "image") {
+      b.setAttribute("aria-label", f.name);
+      var img = el("img", "thumb");
+      img.setAttribute("alt", "");
+      blobUrl(f).then(function (u) { img.src = u; }).catch(function () { img.hidden = true; });
+      b.appendChild(img);
+    }
+    b.appendChild(el("span", "file-name", f.name));
+    b.addEventListener("click", function () {
+      if (f.kind === "image") showImage(f);
+      else if (f.kind === "text") showText(f);
+      else download(f);
+    });
+    return b;
   }
 
   function timeOf(ms) {
@@ -635,11 +928,31 @@ export const VIEW_SCRIPT = `
     applyTheme(mode);
   });
   on("settings-btn", "click", function () { var s = $("settings"); if (s) s.hidden = !s.hidden; });
-  on("menu-btn", "click", function () { var a = $("drawer"); if (a) a.setAttribute("data-open", a.getAttribute("data-open") === "1" ? "0" : "1"); });
+  // Narrow screens: the room list slides over the conversation. It closes from its own button, a tap
+  // on the dimmed conversation, Esc, or picking a room; with no room picked it stays open (else
+  // nothing on screen could open it).
+  function setDrawer(open) {
+    var a = $("drawer"); if (a) a.setAttribute("data-open", open ? "1" : "0");
+    var s = $("scrim"); if (s) s.hidden = !open;
+    var m = $("menu-btn"); if (m) m.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  on("menu-btn", "click", function () { var a = $("drawer"); setDrawer(!(a && a.getAttribute("data-open") === "1")); });
+  on("drawer-close", "click", function () { setDrawer(false); });
+  on("scrim", "click", function () { setDrawer(false); });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Escape") return;
+    if (viewer) closeViewer();
+    else if (current) setDrawer(false);
+  });
+  on("placeholder-open", "click", function () { setDrawer(true); });
   on("people-btn", "click", function () { var p = $("people"); if (p) p.hidden = !p.hidden; });
   setText("settings-label", T.look);
   setText("placeholder-text", T.pick);
+  setText("placeholder-open", T.rooms);
+  var dc = $("drawer-close"); if (dc) dc.setAttribute("aria-label", T.closeList);
+  var mb = $("menu-btn"); if (mb) mb.setAttribute("aria-label", T.rooms);
   setText("close-room", T.close);
+  setText("reopen-room", T.reopen);
   setText("live", T.connecting);
 
   function roomRow(r) {
@@ -657,7 +970,7 @@ export const VIEW_SCRIPT = `
     row.appendChild(text);
     row.addEventListener("click", function () {
       select(r.code);
-      var a = $("drawer"); if (a) a.setAttribute("data-open", "0");
+      setDrawer(false);
     });
     return row;
   }
@@ -671,13 +984,23 @@ export const VIEW_SCRIPT = `
     }
     var open = rooms.filter(function (r) { return !r.closed; });
     var shut = rooms.filter(function (r) { return r.closed; });
+    // Rooms of one project together, each project under its name (only when there is more than one).
+    var many = rooms.some(function (r) { return (r.project || "") !== (rooms[0].project || ""); });
+    function byProject(group) {
+      var order = [];
+      group.forEach(function (r) { var p = r.project || ""; if (order.indexOf(p) < 0) order.push(p); });
+      order.forEach(function (p) {
+        if (many) list.appendChild(el("p", "proj", p || T.noProject));
+        group.filter(function (r) { return (r.project || "") === p; }).forEach(function (r) { list.appendChild(roomRow(r)); });
+      });
+    }
     if (open.length) {
       list.appendChild(el("p", "sec", T.active));
-      open.forEach(function (r) { list.appendChild(roomRow(r)); });
+      byProject(open);
     }
     if (shut.length) {
       list.appendChild(el("p", "sec", T.earlier));
-      shut.forEach(function (r) { list.appendChild(roomRow(r)); });
+      byProject(shut);
     }
   }
 
@@ -698,7 +1021,10 @@ export const VIEW_SCRIPT = `
       var context = [m.project, m.chat_title].filter(function (x) { return x; }).join(" \\u00b7 ");
       if (context) text.appendChild(el("span", "member-context", context));
       row.appendChild(text);
-      row.appendChild(el("span", "member-state" + (m.active ? " on" : ""), m.active ? T.activeNow : T.idle));
+      var stateBox = el("span", "member-state" + (m.reach === "listening" || m.reach === "thinking" || m.reach === "background" ? " on" : ""));
+      stateBox.appendChild(el("span", "reach", T.reach[m.reach] || T.reach.next_input));
+      stateBox.appendChild(el("span", "seen", T.seen(T.ago(Date.now() - m.last_activity))));
+      row.appendChild(stateBox);
       if (!m.active && !room.closed) {
         var wake = el("button", "wake", T.wake);
         wake.setAttribute("type", "button");
@@ -709,6 +1035,8 @@ export const VIEW_SCRIPT = `
     });
     var close = $("close-room");
     if (close) close.hidden = room.closed;
+    var reopen = $("reopen-room");
+    if (reopen) reopen.hidden = !room.closed;
   }
 
   function renderTimeline(room) {
@@ -730,10 +1058,10 @@ export const VIEW_SCRIPT = `
       head.appendChild(el("time", "msg-time", timeOf(m.at)));
       item.appendChild(head);
       var card = el("div", "msg-card");
-      card.appendChild(el("div", "msg-body", m.body));
-      if (m.attachments.length) {
+      card.appendChild(renderBody(m.body));
+      if (m.files && m.files.length) {
         var files = el("div", "files");
-        m.attachments.forEach(function (f) { files.appendChild(el("span", "file", f)); });
+        m.files.forEach(function (f) { files.appendChild(fileChip(f)); });
         card.appendChild(files);
       }
       item.appendChild(card);
@@ -818,6 +1146,11 @@ export const VIEW_SCRIPT = `
     api("/api/rooms/" + encodeURIComponent(current) + "/close", "POST", {}).then(function () { select(current); });
   });
 
+  on("reopen-room", "click", function () {
+    if (!current) return;
+    api("/api/rooms/" + encodeURIComponent(current) + "/reopen", "POST", {}).then(function () { select(current); loadRooms(); });
+  });
+
   loadRooms().then(function () {
     var first = document.querySelector(".room");
     if (first && !current) select(first.getAttribute("data-code"));
@@ -835,9 +1168,13 @@ html, body { margin:0; height:100%; background:var(--bg); color:var(--text); fon
 button { font:inherit; color:inherit; }
 .app { display:grid; grid-template-columns:290px 1fr; height:100vh; height:100dvh; }
 #drawer { background:var(--side); display:flex; flex-direction:column; min-height:0; padding:20px 14px 14px; }
+.brand-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.brand-row .close { margin:0 4px 10px 0; }
+.scrim, .open-list { display:none; }
 .brand { font-size:22px; font-weight:700; margin:2px 10px 10px; letter-spacing:-.01em; }
 #rooms { flex:1; overflow:auto; min-height:0; }
 .sec { font-size:13px; font-weight:700; color:var(--sub); margin:16px 10px 8px; }
+.proj { font-size:12px; font-weight:600; color:var(--sub); margin:10px 12px 4px; opacity:.85; }
 .room { width:100%; display:flex; align-items:center; gap:12px; text-align:left; border:0; background:transparent; padding:11px 10px; border-radius:14px; cursor:pointer; margin-bottom:2px; }
 .room:hover { background:var(--chip); }
 .room.selected { background:var(--raise); box-shadow:0 0 0 1px var(--line); }
@@ -877,6 +1214,8 @@ header.top-wrap { border-bottom:1px solid var(--line); }
 .people { max-width:760px; width:100%; margin:0 auto; padding:4px 20px 12px; border-bottom:1px solid var(--line); }
 .member { display:flex; align-items:center; gap:10px; padding:8px 0; }
 .member + .member { border-top:1px solid var(--line); }
+.member-state { display:flex; flex-direction:column; align-items:flex-end; gap:2px; text-align:right; flex:none; }
+.member-state .seen { font-size:12px; font-weight:400; color:var(--sub); }
 .member .face { width:28px; height:28px; line-height:24px; font-size:12px; margin:0; }
 .member-text { min-width:0; flex:1; display:flex; flex-direction:column; }
 .member-name { font-size:15px; font-weight:700; }
@@ -903,9 +1242,37 @@ header.top-wrap { border-bottom:1px solid var(--line); }
 .tag { font-size:11px; font-weight:700; color:var(--sub); background:var(--chip); border-radius:999px; padding:1px 7px; }
 .msg-card { margin-top:7px; background:var(--raise); border-radius:16px; padding:12px 15px; box-shadow:0 0 0 1px var(--line); }
 .msg-body { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.75; }
+.msg-body.md { white-space:normal; }
+.md > :first-child { margin-top:0; }
+.md > :last-child { margin-bottom:0; }
+.md-p { margin:0 0 10px; }
+.md-h { font-weight:700; margin:14px 0 6px; line-height:1.5; }
+.md-h1 { font-size:18px; }
+.md-h2 { font-size:17px; }
+.md-h3 { font-size:16px; }
+.md-list { margin:0 0 10px; padding-left:1.4em; }
+.md-list li + li { margin-top:4px; }
+.md-code { font-family:ui-monospace, SFMono-Regular, Consolas, monospace; font-size:.88em; background:var(--chip); border-radius:6px; padding:1px 5px; }
+.md-pre { margin:0 0 10px; padding:10px 12px; background:var(--chip); border-radius:10px; overflow-x:auto; font-size:13px; line-height:1.55; }
+.md-pre code { font-family:ui-monospace, SFMono-Regular, Consolas, monospace; white-space:pre; }
 .msg.human .msg-card { background:var(--me); color:var(--me-text); box-shadow:none; }
-.files { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
-.file { font-size:13px; font-weight:700; padding:5px 10px; border-radius:10px; background:var(--chip); }
+.files { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; align-items:flex-end; }
+.file { font:inherit; font-size:13px; font-weight:700; padding:5px 10px; border-radius:10px; background:var(--chip); color:inherit; border:0; cursor:pointer; display:inline-flex; flex-direction:column; gap:6px; max-width:100%; text-align:left; }
+.file:hover { filter:brightness(.96); }
+.file:focus-visible { outline:2px solid var(--text); outline-offset:2px; }
+.file-name { overflow-wrap:anywhere; }
+.file.kind-image { padding:6px; }
+.thumb { display:block; max-width:220px; max-height:160px; border-radius:8px; object-fit:cover; background:rgba(0,0,0,.06); }
+.viewer { position:fixed; inset:0; z-index:20; background:rgba(0,0,0,.45); display:flex; align-items:center; justify-content:center; padding:24px; }
+.viewer-panel { background:var(--raise); color:var(--text); border-radius:16px; width:min(920px, 100%); max-height:100%; display:flex; flex-direction:column; box-shadow:0 20px 60px rgba(0,0,0,.25); overflow:hidden; }
+.viewer-head { display:flex; align-items:center; gap:12px; padding:12px 12px 12px 18px; border-bottom:1px solid var(--line); }
+.viewer-title { font-weight:700; font-size:15px; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.viewer-close { font:inherit; font-size:22px; line-height:1; width:36px; height:36px; border-radius:10px; border:0; background:var(--chip); color:inherit; cursor:pointer; }
+.viewer-body { padding:16px 18px; overflow:auto; line-height:1.75; }
+.viewer-note { color:var(--sub); font-size:13px; margin:0 0 10px; }
+.viewer-code { margin:0; }
+.viewer-img { display:block; max-width:100%; max-height:75vh; margin:0 auto; border-radius:8px; }
+@media (max-width: 720px) { .viewer { padding:10px; } .thumb { max-width:160px; max-height:120px; } }
 .msg.human .file { background:rgba(255,255,255,.14); }
 .turn { position:relative; padding-left:40px; }
 .turn::before { bottom:auto; height:30px; }
@@ -918,6 +1285,9 @@ header.top-wrap { border-bottom:1px solid var(--line); }
 .bottom { max-width:720px; width:100%; margin:0 auto; display:flex; align-items:center; padding:10px 20px 16px; }
 .quiet { margin-left:auto; border:0; background:transparent; color:var(--sub); font-size:13px; padding:8px 4px; cursor:pointer; }
 .quiet:hover { color:var(--text); text-decoration:underline; }
+/* On an ended room, bringing it back is the one thing to do here, so it reads as a button. */
+#reopen-room { color:var(--me-text); background:var(--me); font-weight:700; border-radius:10px; padding:8px 14px; }
+#reopen-room:hover { text-decoration:none; filter:brightness(1.1); }
 .status { display:none; }
 .empty { color:var(--sub); font-size:14px; padding:8px 10px; }
 [hidden] { display:none !important; }
@@ -925,6 +1295,8 @@ header.top-wrap { border-bottom:1px solid var(--line); }
   .app { grid-template-columns:1fr; }
   #drawer { position:fixed; inset:0 64px 0 0; z-index:5; transform:translateX(-102%); transition:transform .25s ease; box-shadow:0 0 40px rgba(0,0,0,.12); }
   #drawer[data-open="1"] { transform:none; }
+  .scrim:not([hidden]) { display:block; position:fixed; inset:0; z-index:4; background:rgba(0,0,0,.28); }
+  .open-list { display:inline-block; margin-top:12px; }
   .round { display:grid; }
   .top { padding:12px 16px; }
   #timeline { padding:16px 16px 24px; }
@@ -946,7 +1318,7 @@ export function renderViewHtml(token: string, nonce: string): string {
 <body>
 <div class="app">
   <aside id="drawer" data-open="0">
-    <div class="brand">handin</div>
+    <div class="brand-row"><div class="brand">handin</div><button id="drawer-close" class="round close" type="button" aria-label="Close the list"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <nav id="rooms" aria-label="Rooms"></nav>
     <div class="foot">
       <button id="settings-btn" class="icon-btn" type="button" aria-label="Appearance">Aa</button>
@@ -957,17 +1329,18 @@ export function renderViewHtml(token: string, nonce: string): string {
       </div>
     </div>
   </aside>
-  <div id="placeholder" class="placeholder"><p id="placeholder-text">Pick a room on the left.</p></div>
+  <div id="scrim" class="scrim" hidden></div>
+  <div id="placeholder" class="placeholder"><p id="placeholder-text">Pick a room on the left.</p><button id="placeholder-open" class="quiet open-list" type="button">Rooms</button></div>
   <main id="main" hidden>
     <header class="top-wrap"><div class="top">
-      <button id="menu-btn" class="round" type="button" aria-label="Rooms"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <button id="menu-btn" class="round" type="button" aria-label="Rooms" aria-controls="drawer" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
       <div class="title"><h2 id="room-topic"></h2><div class="title-sub"><span id="live" class="live">Connecting</span><span aria-hidden="true">&middot;</span><span id="room-code"></span></div></div>
       <button id="people-btn" class="people-btn" type="button" aria-label="Who is in this room"><span id="faces"></span></button>
     </div></header>
     <div id="people" class="people" hidden><div id="members"></div></div>
     <div id="notice" class="notice" hidden></div>
     <div id="timeline" aria-live="polite"></div>
-    <div class="bottom"><span id="status" class="status"></span><button id="close-room" class="quiet" type="button">Close room</button></div>
+    <div class="bottom"><span id="status" class="status"></span><button id="close-room" class="quiet" type="button">End this room</button><button id="reopen-room" class="quiet" type="button" hidden>Reopen this room</button></div>
   </main>
 </div>
 <div id="boot" data-token="${token}" hidden></div>

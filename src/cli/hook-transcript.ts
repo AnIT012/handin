@@ -9,10 +9,15 @@ import { open, stat } from "node:fs/promises";
  * - Antigravity: one JSON object per line with `type` PLANNER_RESPONSE (`content`, `tool_calls`
  *   [{name, args}]), GENERIC (a tool's return, `content`), USER_INPUT and SYSTEM_MESSAGE.
  *
- * Both are flattened into the same small list of events. Only structure is trusted: text inside
+ * - Codex: one JSON object per line, `{type, payload}`. `response_item` payloads are `message`
+ *   (role user / assistant), `function_call` {name, arguments, call_id} with its
+ *   `function_call_output`, and `custom_tool_call` "exec" {input: JavaScript that calls tools}
+ *   with its `custom_tool_call_output`. The Codex app calls MCP tools from inside that script.
+ *
+ * All are flattened into the same small list of events. Only structure is trusted: text inside
  * messages is never searched for ids.
  */
-export type TranscriptLayout = "claude-code" | "antigravity";
+export type TranscriptLayout = "claude-code" | "antigravity" | "codex";
 
 export type TranscriptEvent =
   | { k: "user" }
@@ -54,6 +59,32 @@ function parseObj(v: unknown): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Antigravity 2.0 writes each string argument JSON-encoded (`"ToolName": "\"handin_read\""`).
+ * Seen in a real transcript: without decoding, no handin call was found at all.
+ */
+function decodeArgs(input: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(input)) {
+    if (typeof v === "string" && v.length >= 2 && v.startsWith('"') && v.endsWith('"')) {
+      try {
+        const d = JSON.parse(v) as unknown;
+        out[k] = typeof d === "string" ? d : v;
+        continue;
+      } catch {
+        // not an encoded string after all
+      }
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+/** Antigravity 2.0 starts a tool's output with "Created At: …" / "Completed At: …" lines. */
+function stripStepTimes(text: string): string {
+  return text.replace(/^(?:(?:Created|Completed) At: [^\n]*\r?\n)+/, "");
 }
 
 /** The handin tool a call is, or null. Antigravity may call it through a generic MCP tool. */
@@ -139,6 +170,58 @@ function claudeEvents(lines: Array<Record<string, unknown>>): TranscriptEvent[] 
   return out;
 }
 
+/** A handin call written in a Codex "exec" script: `handin_post({ member_id: "mb_…", … })`. */
+const CODE_CALL_RE = /\b(?:[A-Za-z0-9]+__)*(handin_(?:join|read|post|leave))\s*\(\s*\{([^}]*)\}/g;
+const CODE_MEMBER_RE = /\bmember_id\s*:\s*["'`](mb_[0-9A-Z]{4}_[0-9A-Z]{20,32})["'`]/;
+const OUTPUT_MEMBER_RE = /"member_id"\s*:\s*"(mb_[0-9A-Z]{4}_[0-9A-Z]{20,32})"/;
+
+function codexOutputText(o: unknown): string {
+  if (typeof o === "string") return o;
+  const rec = obj(o);
+  if (rec && "content" in rec) return blockText(rec["content"]);
+  return blockText(o);
+}
+
+function codexEvents(lines: Array<Record<string, unknown>>): TranscriptEvent[] {
+  const out: TranscriptEvent[] = [];
+  const callNames = new Map<string, string | null>();
+  for (const entry of lines) {
+    if (entry["type"] !== "response_item") continue;
+    const p = obj(entry["payload"]);
+    if (!p) continue;
+    const kind = p["type"];
+    if (kind === "message") {
+      if (p["role"] === "user") out.push({ k: "user" });
+      else if (p["role"] === "assistant") out.push({ k: "say", text: blockText(p["content"]) });
+    } else if (kind === "function_call" && typeof p["name"] === "string") {
+      const input = parseObj(p["arguments"]) ?? {};
+      const tool = handinToolOf(p["name"], input);
+      if (typeof p["call_id"] === "string") callNames.set(p["call_id"], tool);
+      out.push({ k: "call", name: tool ?? p["name"], input, id: typeof p["call_id"] === "string" ? p["call_id"] : null });
+    } else if (kind === "custom_tool_call" && typeof p["input"] === "string") {
+      // Only what the script passes to a handin tool, never other text in it.
+      const tools: string[] = [];
+      for (const m of p["input"].matchAll(CODE_CALL_RE)) {
+        const tool = m[1]!;
+        tools.push(tool);
+        const id = CODE_MEMBER_RE.exec(m[2]!)?.[1];
+        out.push({ k: "call", name: tool, input: id ? { member_id: id } : {}, id: null });
+      }
+      if (typeof p["call_id"] === "string") callNames.set(p["call_id"], tools.length === 1 ? tools[0]! : null);
+    } else if ((kind === "function_call_output" || kind === "custom_tool_call_output") && typeof p["call_id"] === "string") {
+      const callName = callNames.get(p["call_id"]) ?? null;
+      let text = codexOutputText(p["output"]);
+      if (callName === "handin_join" && !parseObj(text)) {
+        // The script's output wraps the tool's JSON in its own lines; keep only the seat it got.
+        const id = OUTPUT_MEMBER_RE.exec(text)?.[1];
+        text = id ? JSON.stringify({ member_id: id }) : text;
+      }
+      out.push({ k: "result", callName, text });
+    }
+  }
+  return out;
+}
+
 function antigravityEvents(lines: Array<Record<string, unknown>>): TranscriptEvent[] {
   const out: TranscriptEvent[] = [];
   let lastCalls: string[] = [];
@@ -152,7 +235,7 @@ function antigravityEvents(lines: Array<Record<string, unknown>>): TranscriptEve
       lastCalls = [];
       for (const c of calls) {
         if (typeof c["name"] !== "string") continue;
-        const input = parseObj(c["args"]) ?? {};
+        const input = decodeArgs(parseObj(c["args"]) ?? {});
         const tool = handinToolOf(c["name"], input);
         const cli = tool ? null : handinCli(input);
         // A CLI run's output is plain text, not a handin result: it is not read as one.
@@ -162,7 +245,7 @@ function antigravityEvents(lines: Array<Record<string, unknown>>): TranscriptEve
       }
     } else if (type === "GENERIC") {
       // Returns follow their calls in order; with several calls in one step we cannot tell which.
-      out.push({ k: "result", callName: lastCalls.length === 1 ? lastCalls[0]! : null, text: blockText(entry["content"]) });
+      out.push({ k: "result", callName: lastCalls.length === 1 ? lastCalls[0]! : null, text: stripStepTimes(blockText(entry["content"])) });
       lastCalls = lastCalls.slice(1);
     }
   }
@@ -180,6 +263,7 @@ export function transcriptEvents(text: string, layout: TranscriptLayout): Transc
       // the tail may start mid-line
     }
   }
+  if (layout === "codex") return codexEvents(lines);
   return layout === "claude-code" ? claudeEvents(lines) : antigravityEvents(lines);
 }
 

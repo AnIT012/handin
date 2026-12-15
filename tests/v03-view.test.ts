@@ -1,5 +1,5 @@
 import { request } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -93,6 +93,89 @@ describe("handin view server", () => {
     expect(room.status_line).toMatch(/more AI replies/);
   });
 
+  it("serves an attachment only with the token, only one a message of that room carries, never as page markup", async () => {
+    const work = join(home, "work");
+    await mkdir(work);
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+    await writeFile(join(work, "shot.png"), png);
+    await writeFile(join(work, "evil.svg"), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', "utf8");
+    await writeFile(join(work, "long.md"), "# Title\n" + "x".repeat(300 * 1024), "utf8");
+    await writeFile(join(work, "spec.pdf"), "%PDF-1.4\n1 0 obj\n<<>>\nendobj\n", "utf8");
+    const a = await callGroupTool("handin_join", { name: "Claude", client: "claude-code", topic: "files" });
+    const code = String(a.json["code"]);
+    await callGroupTool("handin_join", { name: "Antigravity", client: "antigravity", code });
+    const posted = await callGroupTool("handin_post", {
+      member_id: a.json["member_id"],
+      to: ["all"],
+      body: "four files",
+      attachments: ["shot.png", "evil.svg", "long.md", "spec.pdf"].map((n) => join(work, n)),
+    });
+    expect(posted.ok).toBe(true);
+    // A second room with its own file: this room's code must not reach it.
+    await writeFile(join(work, "other.md"), "other room", "utf8");
+    const o = await callGroupTool("handin_join", { name: "Claude", client: "claude-code", topic: "other" });
+    await callGroupTool("handin_join", { name: "Codex", client: "codex", code: String(o.json["code"]) });
+    await callGroupTool("handin_post", { member_id: o.json["member_id"], to: ["all"], body: "x", attachments: [join(work, "other.md")] });
+
+    view = await startViewServer({ port: 0, cliPath: "unused" });
+    const port = portOf(view);
+    const tok = { "x-handin-token": view.token };
+    const room = JSON.parse((await raw(port, `/api/rooms/${encodeURIComponent(code)}`, { headers: tok })).body).room;
+    const files = room.messages[0].files as Array<{ id: string; name: string; kind: string }>;
+    expect(files.map((f) => [f.name, f.kind])).toEqual([
+      ["shot.png", "image"],
+      ["evil.svg", "text"],
+      ["long.md", "text"],
+      ["spec.pdf", "pdf"],
+    ]);
+    const url = (id: string, c = code) => `/api/rooms/${encodeURIComponent(c)}/files/${encodeURIComponent(id)}`;
+
+    expect((await raw(port, url(files[0]!.id))).status).toBe(401);
+    const img = await raw(port, url(files[0]!.id), { headers: tok });
+    expect(img.status).toBe(200);
+    expect(img.headers["content-type"]).toBe("image/png");
+    expect(img.headers["x-content-type-options"]).toBe("nosniff");
+    expect(img.headers["content-security-policy"]).toContain("sandbox");
+
+    const svg = await raw(port, url(files[1]!.id), { headers: tok });
+    expect(svg.headers["content-type"]).toBe("text/plain; charset=utf-8"); // never drawn as an SVG
+
+    const md = await raw(port, url(files[2]!.id), { headers: tok });
+    expect(md.body.length).toBe(256 * 1024);
+    expect(md.headers["x-handin-truncated"]).toBe(String(8 + 300 * 1024));
+
+    const pdf = await raw(port, url(files[3]!.id), { headers: tok });
+    expect(pdf.headers["content-type"]).toBe("application/pdf");
+    expect(String(pdf.headers["content-disposition"])).toMatch(/^attachment; filename="spec\.pdf"$/);
+
+    // Not a file of this room, a path out of artifacts/, or a stray file no message carries: all 404.
+    const otherRoom = JSON.parse((await raw(port, `/api/rooms/${encodeURIComponent(String(o.json["code"]))}`, { headers: tok })).body).room;
+    const otherId = otherRoom.messages[0].files[0].id as string;
+    expect((await raw(port, url(otherId, String(o.json["code"])), { headers: tok })).status).toBe(200);
+    expect((await raw(port, url(otherId), { headers: tok })).status).toBe(404);
+    expect((await raw(port, `/api/rooms/${encodeURIComponent(code)}/files/..%2Fmeta.json`, { headers: tok })).status).toBe(404);
+    expect((await raw(port, `/api/rooms/${encodeURIComponent(code)}/files/..%5Cmeta.json`, { headers: tok })).status).toBe(404);
+    const roomDir = join(home, "rooms", code.slice(1));
+    await writeFile(join(roomDir, "artifacts", "art_STRAY_x.md"), "not posted", "utf8");
+    expect((await raw(port, url("art_STRAY_x.md"), { headers: tok })).status).toBe(404);
+  });
+
+  it("ends a room and reopens it with the same code and history, only with the token", async () => {
+    const code = await makeRoom();
+    view = await startViewServer({ port: 0, cliPath: "unused" });
+    const port = portOf(view);
+    const tok = { "x-handin-token": view.token };
+    const path = `/api/rooms/${encodeURIComponent(code)}`;
+    const get = async () => JSON.parse((await raw(port, path, { headers: tok })).body).room;
+    expect((await raw(port, `${path}/close`, { method: "POST", headers: tok })).status).toBe(200);
+    expect((await get()).closed).toBe(true);
+    expect((await raw(port, `${path}/reopen`, { method: "POST" })).status).toBe(401);
+    expect((await raw(port, `${path}/reopen`, { method: "POST", headers: tok })).status).toBe(200);
+    const room = await get();
+    expect(room.closed).toBe(false);
+    expect(room.messages[0].body).toBe(EVIL);
+  });
+
   it("refuses requests addressed to another host name (DNS rebinding)", async () => {
     await makeRoom();
     view = await startViewServer({ port: 0, cliPath: "unused" });
@@ -182,8 +265,22 @@ describe("which project and chat each AI is in", () => {
     const port = portOf(view);
     const list = JSON.parse((await raw(port, "/api/rooms", { headers: { "x-handin-token": view.token } })).body).rooms;
     expect(list[0].who).toBe("Claude · my-app, Antigravity · web");
+    // The room keeps the project it was opened in, and the room list leads with it.
+    expect(list[0].project).toBe("my-app");
+    expect(String(rooms.json["display"])).toContain(`${code} — my-app / login`);
+    expect(rooms.json["rooms"][0].project).toBe("my-app");
+    // A word for the project finds its rooms (no new argument needed).
+    const other = await callGroupTool("handin_join", { name: "Claude", project: "shop", topic: "pricing" });
+    const found = await callGroupTool("handin_rooms", { query: "my-app" });
+    expect(found.json["rooms"].map((r: { code: string }) => r.code)).toEqual([code]);
+    expect(String(other.json["code"])).not.toBe(code);
+    // Found by its project even after the chat that opened it left.
+    const b = await callGroupTool("handin_join", { name: "Antigravity", code: other.json["code"], project: "elsewhere" });
+    await callGroupTool("handin_leave", { member_id: other.json["member_id"] });
+    expect(b.json["ok"]).toBe(true);
+    expect((await callGroupTool("handin_rooms", { query: "shop" })).json["rooms"].map((r: { code: string }) => r.code)).toEqual([other.json["code"]]);
     const room = JSON.parse((await raw(port, `/api/rooms/${encodeURIComponent(code)}`, { headers: { "x-handin-token": view.token } })).body).room;
-    expect(room.members[0]).toMatchObject({ project: "my-app", chat_title: "Fix login bug" });
+    expect(room.members[0]).toMatchObject({ project: "my-app", chat_title: "Fix login bug", reach: "next_input" });
   });
 
   it("falls back to the current folder's name, but never to home, system or app folders", () => {
@@ -212,7 +309,11 @@ describe("handin view page", () => {
 
   it("runs in a fake browser and inserts room text only as text", async () => {
     const harness = fakeBrowser("tok123");
-    const rooms = [{ code: "#ABCD", topic: EVIL, ai_count: 2, active: true, closed: false, updated_at: 1 }];
+    const rooms = [
+      { code: "#ABCD", topic: EVIL, ai_count: 2, active: true, closed: false, updated_at: 1, project: "my-app" },
+      { code: "#EFGH", topic: "other", ai_count: 1, active: true, closed: false, updated_at: 1, project: "shop" },
+      { code: "#IJKL", topic: "again", ai_count: 1, active: true, closed: false, updated_at: 1, project: "my-app" },
+    ];
     const room = {
       code: "#ABCD",
       topic: EVIL,
@@ -221,7 +322,20 @@ describe("handin view page", () => {
         { name: "Claude", client: "claude-code", project: "my-app", chat_title: "Fix login", active: true, last_activity: 1 },
         { name: "Antigravity", client: "antigravity", project: null, chat_title: null, active: false, last_activity: 1 },
       ],
-      messages: [{ seq: 1, from: "Claude", via: null, human: false, to: "everyone", body: EVIL, attachments: ["fix.diff"], done: false, at: 0 }],
+      messages: [
+        {
+          seq: 1,
+          from: "Claude",
+          via: null,
+          human: false,
+          to: "everyone",
+          body: EVIL,
+          attachments: ["fix.diff"],
+          files: [{ id: "art_01X_fix.diff", name: "fix.diff", kind: "text" }],
+          done: false,
+          at: 0,
+        },
+      ],
       ai_replies_left: 5,
       status_line: "5 more AI replies before they wait for you.",
     };
@@ -232,20 +346,50 @@ describe("handin view page", () => {
     harness.run();
     await harness.settle();
 
+    // Rooms of one project together, under the project's name.
+    expect(harness.findAll((e) => e.className === "proj").map((e) => e.textContent)).toEqual(["my-app", "shop"]);
+    const order = harness.findAll((e) => e.className === "proj" || e.className.split(" ").includes("room")).map((e) => (e.className === "proj" ? `[${e.textContent}]` : e.text().includes("again") ? "again" : e.text().includes("other") ? "other" : "evil"));
+    expect(order).toEqual(["[my-app]", "evil", "again", "[shop]", "other"]);
     const roomButton = harness.find((e) => e.className.split(" ").includes("room"));
     expect(roomButton?.text()).toContain(EVIL);
     expect(harness.byId("room-code").textContent).toBe("#ABCD");
     expect(harness.find((e) => e.className === "member-context")?.textContent).toBe("my-app \u00b7 Fix login");
-    const body = harness.find((e) => e.className === "msg-body");
+    const body = harness.find((e) => e.className === "msg-body md");
     expect(body?.textContent).toBe(EVIL);
-    expect(harness.find((e) => e.className === "file")?.textContent).toBe("fix.diff");
+    const chip = harness.find((e) => e.className === "file kind-text")!;
+    expect(chip.tag).toBe("button");
+    expect(chip.textContent).toBe("fix.diff");
+    // Opening it shows the file's text in a viewer, as text (innerHTML throws in this fake).
+    harness.routes["/api/rooms/%23ABCD/files/art_01X_fix.diff"] = { text: EVIL, headers: { "x-handin-truncated": "999999" } };
+    chip.fire("click");
+    await harness.settle();
+    expect(harness.find((e) => e.className === "viewer-title")?.textContent).toBe("fix.diff");
+    expect(harness.find((e) => e.className === "md-pre viewer-code")?.textContent).toBe(EVIL);
+    expect(harness.find((e) => e.className === "viewer-note")?.textContent).toMatch(/256 KB/);
+    expect(harness.calls.at(-1)).toMatchObject({ path: "/api/rooms/%23ABCD/files/art_01X_fix.diff", headers: { "x-handin-token": "tok123" } });
+    harness.find((e) => e.className === "viewer-close")!.fire("click");
+    expect(harness.find((e) => e.className === "viewer")).toBeUndefined();
     expect(harness.created.filter((t) => t === "input" || t === "textarea")).toEqual([]);
     expect(harness.calls.every((c) => c.headers["x-handin-token"] === "tok123")).toBe(true);
     expect(harness.streams[0]).toBe("/api/rooms/%23ABCD/stream?token=tok123");
 
     // A live update over SSE replaces the timeline.
     harness.emit("room", { ...room, messages: [...room.messages, { ...room.messages[0], seq: 2, body: "second" }] });
-    expect(harness.findAll((e) => e.className === "msg-body").map((e) => e.textContent)).toEqual([EVIL, "second"]);
+    expect(harness.findAll((e) => e.className === "msg-body md").map((e) => e.textContent)).toEqual([EVIL, "second"]);
+
+    // Light formatting, still built from text nodes only (innerHTML throws in this fake).
+    const fence = "`".repeat(3);
+    const md = ["### Plan", "- **bold** and `code`", "1. first", "", "para one", "line two", fence, "<b>x</b>", fence].join("\n");
+    harness.emit("room", { ...room, messages: [{ ...room.messages[0], seq: 3, body: md }] });
+    const box = harness.find((e) => e.className === "msg-body md")!;
+    const tags = box.walk().map((e) => e.tag);
+    expect(harness.find((e) => e.className === "md-h md-h3")?.textContent).toBe("Plan");
+    expect(box.walk().find((e) => e.tag === "strong")?.textContent).toBe("bold");
+    expect(harness.find((e) => e.className === "md-code")?.textContent).toBe("code");
+    expect(tags.filter((t) => t === "ul" || t === "ol")).toEqual(["ul", "ol"]);
+    expect(harness.find((e) => e.className === "md-p")?.walk().map((e) => e.tag)).toContain("br");
+    expect(harness.find((e) => e.className === "md-pre")?.textContent).toBe("<b>x</b>"); // shown as text, never as markup
+    expect(tags).not.toContain("b");
 
     // Only the idle member gets a Wake button; pressing it posts to /wake with the token.
     const wake = harness.find((e) => e.tag === "button" && e.textContent === "Wake");
@@ -254,6 +398,27 @@ describe("handin view page", () => {
     await harness.settle();
     expect(harness.calls.at(-1)).toMatchObject({ path: "/api/rooms/%23ABCD/wake", method: "POST" });
     expect(harness.byId("notice").hidden).toBe(false);
+  });
+});
+
+describe("view page end and reopen", () => {
+  it("names the button as ending the room, asks with a way back, and offers Reopen on an ended room", async () => {
+    const harness = fakeBrowser("tok9", { language: "ja-JP" });
+    const room = { code: "#ABCD", topic: "plan", closed: false, members: [], messages: [], ai_replies_left: 3, status_line: "" };
+    harness.routes["/api/rooms"] = { ok: true, rooms: [{ code: "#ABCD", topic: "plan", ai_count: 1, active: true, closed: false, updated_at: 1, project: "p" }] };
+    harness.routes["/api/rooms/%23ABCD"] = { ok: true, room };
+    harness.run();
+    await harness.settle();
+    expect(harness.byId("close-room").textContent).toBe("\u3053\u306e\u30eb\u30fc\u30e0\u3092\u7d42\u4e86"); // このルームを終了
+    expect(harness.byId("close-room").hidden).toBe(false);
+    expect(harness.byId("reopen-room").hidden).toBe(true);
+
+    harness.emit("room", { ...room, closed: true });
+    expect(harness.byId("close-room").hidden).toBe(true);
+    expect(harness.byId("reopen-room").hidden).toBe(false);
+    harness.byId("reopen-room").fire("click");
+    await harness.settle();
+    expect(harness.calls.some((c) => c.path === "/api/rooms/%23ABCD/reopen" && c.method === "POST")).toBe(true);
   });
 });
 
@@ -285,7 +450,7 @@ describe("view page language and turn line", () => {
     expect(harness.find((e) => e.className === "msg-from")?.textContent).toBe("\u3042\u306a\u305f");
     expect(harness.find((e) => e.className === "msg-via")?.textContent).toBe("Claude \u306e\u30c1\u30e3\u30c3\u30c8\u304b\u3089");
     expect(harness.find((e) => e.className === "turn now")?.textContent).toBe("\u3042\u306a\u305f\u306e\u756a\u3067\u3059");
-    expect(harness.findAll((e) => e.className === "sec").map((e) => e.textContent)).toEqual(["\u52d5\u3044\u3066\u3044\u308b\u90e8\u5c4b", "\u524d\u306e\u90e8\u5c4b"]);
+    expect(harness.findAll((e) => e.className === "sec").map((e) => e.textContent)).toEqual(["\u52d5\u3044\u3066\u3044\u308b\u30eb\u30fc\u30e0", "\u524d\u306e\u30eb\u30fc\u30e0"]);
     expect(harness.find((e) => e.className.split(" ").includes("wait"))?.text()).toContain("\u3042\u306a\u305f\u306e\u756a\u3067\u3059");
   });
 
@@ -361,8 +526,25 @@ class FakeEl {
   text(): string {
     return this.textContent;
   }
+  get tagName(): string {
+    return this.tag.toUpperCase();
+  }
+  parentNode: FakeEl | null = null;
+  src = "";
+  href = "";
+  download = "";
+  focus(): void {}
+  click(): void {
+    this.fire("click");
+  }
   appendChild(c: FakeEl): FakeEl {
     this.children.push(c);
+    c.parentNode = this;
+    return c;
+  }
+  removeChild(c: FakeEl): FakeEl {
+    this.children = this.children.filter((x) => x !== c);
+    c.parentNode = null;
     return c;
   }
   replaceChildren(...c: FakeEl[]): void {
@@ -387,7 +569,7 @@ class FakeEl {
 }
 
 function fakeBrowser(token: string, nav: Record<string, unknown> = {}, osDark = false) {
-  const ids = ["boot", "theme", "settings-btn", "settings", "rooms", "members", "close-room", "timeline", "room-code", "room-topic", "status", "main", "placeholder", "live", "notice"];
+  const ids = ["boot", "theme", "settings-btn", "settings", "rooms", "members", "close-room", "timeline", "room-code", "room-topic", "status", "main", "placeholder", "live", "notice", "reopen-room"];
   const byIdMap = new Map(ids.map((id) => [id, new FakeEl("div", id)]));
   byIdMap.get("boot")!.setAttribute("data-token", token);
   for (const mode of ["light", "dark", "auto"]) {
@@ -396,7 +578,8 @@ function fakeBrowser(token: string, nav: Record<string, unknown> = {}, osDark = 
     byIdMap.get("theme")!.appendChild(b);
   }
   const root = new FakeEl("html");
-  const all = () => [...byIdMap.values()].flatMap((e) => e.walk());
+  const body = new FakeEl("body");
+  const all = () => [...byIdMap.values(), body].flatMap((e) => e.walk());
   const created: string[] = [];
   const calls: Array<{ path: string; method: string; headers: Record<string, string> }> = [];
   const routes: Record<string, unknown> = {};
@@ -408,12 +591,28 @@ function fakeBrowser(token: string, nav: Record<string, unknown> = {}, osDark = 
       created.push(tag);
       return new FakeEl(tag);
     },
+    createTextNode: (text: string) => {
+      created.push("#text");
+      const t = new FakeEl("#text");
+      t.textContent = text;
+      return t;
+    },
+    addEventListener: () => {},
+    body,
     querySelector: (sel: string) => all().find((e) => e.className.split(" ").includes(sel.replace(/^\./, ""))) ?? null,
     documentElement: root,
   };
   const fetch = (path: string, opts: { method?: string; headers: Record<string, string> }) => {
     calls.push({ path, method: opts.method ?? "GET", headers: opts.headers });
-    return Promise.resolve({ json: () => Promise.resolve(routes[path] ?? { ok: false }) });
+    const hit = routes[path] as { text?: string; headers?: Record<string, string> } | undefined;
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      headers: { get: (k: string) => hit?.headers?.[k] ?? null },
+      json: () => Promise.resolve(routes[path] ?? { ok: false }),
+      text: () => Promise.resolve(hit?.text ?? ""),
+      blob: () => Promise.reject(new Error("no blobs in this fake")),
+    });
   };
   class EventSource {
     listeners: Record<string, (ev: { data: string }) => void> = {};

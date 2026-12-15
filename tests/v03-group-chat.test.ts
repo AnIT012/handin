@@ -182,6 +182,44 @@ describe("v0.3 group chat: human + 3 AI chats in one room", () => {
     expect((await claude.call("handin_post", { member_id: cId, body: "3" })).isError).toBe(false);
   });
 
+  it("does not count a one-task helper's answers against the turn limit, while the chats asking it still count", async () => {
+    const claude = await agent("claude");
+    const anti = await agent("antigravity");
+    const help = await agent("helper");
+    const c = await claude.call("handin_join", { name: "Claude", max_rounds_per_human: 1 });
+    const a = await anti.call("handin_join", { code: c.json.code, name: "Antigravity" });
+    const h = await help.call("handin_join", { code: c.json.code, name: "Codex background", client: "codex-helper" });
+    for (const body of ["h1", "h2", "h3"]) expect((await help.call("handin_post", { member_id: h.json.member_id, body })).isError).toBe(false);
+    // The two chats still get exactly their 1 + 1, helpers or not.
+    expect((await claude.call("handin_post", { member_id: c.json.member_id, body: "1" })).isError).toBe(false);
+    expect((await help.call("handin_post", { member_id: h.json.member_id, body: "h4" })).isError).toBe(false);
+    expect((await anti.call("handin_post", { member_id: a.json.member_id, body: "2" })).json.ai_replies_left).toBe(0);
+    expect((await claude.call("handin_post", { member_id: c.json.member_id, body: "3" })).json.code).toBe("TURN_LIMIT_REACHED");
+    // The helper can still give its answer.
+    expect((await help.call("handin_post", { member_id: h.json.member_id, body: "h5", done: true })).isError).toBe(false);
+  });
+
+  it("hands a chat that joins a long room only the latest messages, not the whole history", async () => {
+    const claude = await agent("claude");
+    const c = await claude.call("handin_join", { name: "Claude" });
+    for (let i = 1; i <= 15; i += 1) {
+      await claude.call("handin_post", { member_id: c.json.member_id, author: "human", body: `msg ${i} ` + "x".repeat(200) });
+    }
+    const late = await agent("late");
+    const j = await late.call("handin_join", { code: c.json.code, name: "Late" });
+    expect(j.json.messages).toHaveLength(12);
+    expect(j.json.messages[11].body).toMatch(/^msg 15 /);
+    expect(j.json.display).toContain("3 earlier messages are not shown");
+    expect(j.json.state_md).toBeUndefined();
+    // One huge message: still the newest one comes, cut.
+    await claude.call("handin_post", { member_id: c.json.member_id, author: "human", body: "big " + "y".repeat(50_000) });
+    const later = await agent("later");
+    const k = await later.call("handin_join", { code: c.json.code, name: "Later" });
+    expect(k.json.messages).toHaveLength(1);
+    expect(JSON.stringify(k.json).length).toBeLessThan(40_000);
+    expect(k.json.messages[0].body).toMatch(/^big y+\n…\(cut/);
+  }, 20_000);
+
   it("Secret Guard blocks secrets in bodies and attachments before anything is written, and passes clean files", async () => {
     const claude = await agent("claude");
     const c = await claude.call("handin_join", { name: "Claude" });
@@ -252,6 +290,24 @@ describe("v0.3 group chat: human + 3 AI chats in one room", () => {
 
     const late = await anti.call("handin_post", { member_id: a.json.member_id, body: "hello?" });
     expect(late.json.code).toBe("ROOM_CLOSED");
+
+    // Joining a closed room asks first; with reopen it comes back with the same code, history and seats.
+    const asked = await anti.call("handin_join", { code: c.json.code, name: "Antigravity" });
+    expect(asked.json.code).toBe("ROOM_CLOSED");
+    expect(asked.json.say_to_user).toMatch(/reopen it with its history/);
+    const back = await anti.call("handin_join", { code: c.json.code, name: "Antigravity", reopen: true });
+    expect(back.isError).toBeFalsy();
+    expect(back.json.code).toBe(c.json.code);
+    expect(back.json.member_id).toBe(a.json.member_id); // its own seat, even though it was active a moment ago
+    expect(back.json.room_closed).toBe(false);
+    expect(back.json.say_to_user).toMatch(/reopened it with its history/);
+    const again = await anti.call("handin_post", { member_id: a.json.member_id, body: "hello again" });
+    expect(again.isError).toBeFalsy();
+    const history = await claude.call("handin_rooms", { code: c.json.code });
+    expect(JSON.stringify(history.json)).toContain("hello again");
+    // And it can be ended again.
+    const endAgain = await anti.call("handin_leave", { member_id: a.json.member_id, close_room: true });
+    expect(endAgain.json.room_closed).toBe(true);
   });
 
   it("stores rooms under HANDIN_HOME by default and inside the workspace only when asked; handin_rooms finds them", async () => {
@@ -303,7 +359,8 @@ describe("v0.3 user-facing text: plain words, no internal ids", () => {
     const last = await anti.call("handin_post", { member_id: a.json.member_id, body: "verified", done: true });
     expect(last.json.display).toContain("**Antigravity → everyone** · final");
     expect(last.json.display).toContain("the AIs are waiting for you to say something");
-    expect(last.json.say_to_user).toBe(`The AIs in ${code} have paused and are waiting for you.`);
+    expect(last.json.say_to_user).toContain(`The AIs in ${code} have paused and are waiting for you.`);
+    expect(last.json.say_to_user).toContain("will see this when you next type in that chat"); // added, not replacing
 
     const blocked = await claude.call("handin_post", { member_id: c.json.member_id, body: "one more" });
     expect(blocked.json.say_to_user).toBe("The AIs have paused and are waiting for you to say something.");
@@ -328,7 +385,7 @@ describe("v0.3 user-facing text: plain words, no internal ids", () => {
       `Last time (today) you talked about "checkout page redesign" with Claude and Antigravity in room ${code}. Continue there, or open a new room?`,
     );
     expect(listed.json.say_to_user).toBe(room.ask_user);
-    expect(listed.json.display).toContain(`1. ${code} — checkout page redesign · Claude (handin), Antigravity (handin) · today`);
+    expect(listed.json.display).toContain(`1. ${code} — handin / checkout page redesign · Claude (handin), Antigravity (handin) · today`);
     noInternals(listed.json.display);
     noInternals(listed.json.say_to_user);
 
