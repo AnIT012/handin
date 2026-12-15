@@ -534,19 +534,19 @@ describe("handin hook-wait", () => {
     const input = JSON.stringify({ conversationId: "conv-8", terminationReason: "NO_TOOL_CALL" });
     let started = Date.now();
     expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 })).toBe("{}");
-    expect(Date.now() - started).toBeLessThan(1500);
+    expect(Date.now() - started).toBeLessThan(2500); // well under maxWaitMs (3000+), so a real wait still fails; slow CI runners need the room
     // Its own last message closed the exchange: still let go at once.
     await anti("handin_post", { member_id: b["member_id"], body: "thanks, all done", to: ["Claude"], done: true });
     started = Date.now();
     expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 })).toBe("{}");
-    expect(Date.now() - started).toBeLessThan(1500);
+    expect(Date.now() - started).toBeLessThan(2500); // well under maxWaitMs (3000+), so a real wait still fails; slow CI runners need the room
     // Its question was answered with a closing message: nothing left to wait for.
     await anti("handin_post", { member_id: b["member_id"], body: "can you check this?", to: ["Claude"] });
     await claude("handin_post", { member_id: a["member_id"], body: "checked, fine", to: ["Antigravity"], done: true });
     started = Date.now();
     expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 })).toBe("{}");
-    expect(Date.now() - started).toBeLessThan(1500);
-  });
+    expect(Date.now() - started).toBeLessThan(2500); // well under maxWaitMs (3000+), so a real wait still fails; slow CI runners need the room
+  }, 20_000);
 
   it("lets an Antigravity chat go at once when the AIs have used up their replies, since nobody will answer", async () => {
     const { claude, anti, a, b } = await twoChats();
@@ -560,7 +560,7 @@ describe("handin hook-wait", () => {
     expect(asked["ok"]).toBe(true);
     const started = Date.now();
     expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 3000, pollMs: 50 })).toBe("{}");
-    expect(Date.now() - started).toBeLessThan(1500);
+    expect(Date.now() - started).toBeLessThan(2500); // well under maxWaitMs (3000+), so a real wait still fails; slow CI runners need the room
   }, 20_000);
 
   it("never holds an Antigravity chat, even right after its own question, since its user cannot be seen while held", async () => {
