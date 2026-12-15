@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { open, stat } from "node:fs/promises";
-import { cleanLabel, expectsReplyFrom, formatChatMessages, remainingAiTurns, unreadFor, type ChatMessage } from "../core/chat.js";
+import { cleanLabel, expectsReplyFrom, formatChatMessages, isAddressedTo, isOneTaskHelper, remainingAiTurns, unreadFor, type ChatMessage } from "../core/chat.js";
 import { countChatEvents, formatCode, loadChat, openGroupRoom, readCursor } from "../store/chat-store.js";
 import { HOOK_TIMEOUT_S } from "./clients.js";
 import {
@@ -268,8 +268,15 @@ export async function checkSeat(memberId: string, wokenThrough = 0): Promise<Sea
     const me = projection.members[memberId];
     if (!me || me.left_at !== null || projection.closed !== null) return { kind: "gone" };
     const unread = unreadFor(projection, memberId, await readCursor(roomDir, memberId));
-    const aiTurnsLeft = remainingAiTurns(projection, meta.policy) > 0;
-    const wanted = unread.filter((m) => m.seq > wokenThrough && expectsReplyFrom(m, me) && (m.author === "human" || aiTurnsLeft));
+    // A one-task helper's answer does not use up a turn, so it answers what it was brought in for
+    // even when the chats have used theirs (seen live: it sat silent until the room closed).
+    const aiTurnsLeft = isOneTaskHelper(me) || remainingAiTurns(projection, meta.policy) > 0;
+    // A helper's answer still reaches the chat that asked, so it can tell the user, turns left or not.
+    const fromHelper = (m: ChatMessage): boolean => isOneTaskHelper(projection.members[m.member_id]);
+    // Its last word comes marked done; it is still the answer the chat is waiting for.
+    const wanted = unread.filter(
+      (m) => m.seq > wokenThrough && (fromHelper(m) ? isAddressedTo(m, me) : expectsReplyFrom(m, me) && (m.author === "human" || aiTurnsLeft)),
+    );
     // A message marked done does not end the watch: the user's own message to the chat does
     // (see userMessageQueued), and a later question in the room must still wake the chat.
     if (wanted.length === 0) return { kind: "quiet" };

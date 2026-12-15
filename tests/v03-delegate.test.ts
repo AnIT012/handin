@@ -327,6 +327,31 @@ if (!args.includes("-m")) {
     expect(said.some((m) => /own Codex settings/.test(m["body"]))).toBe(true);
   });
 
+  it("a one-task helper answers even when the chats have used their AI turns", async () => {
+    const claude = await agent();
+    const a = await claude("handin_join", { name: "Claude", client: "claude-code", max_rounds_per_human: 1 });
+    const entry = join(home, "noop.js");
+    await writeTextFile(entry, "", "utf8");
+    process.env["HANDIN_CLI_ENTRY"] = entry;
+    try {
+      const sent = await claude("handin_post", { member_id: a["member_id"], body: "what is the package name?", helper: "antigravity" });
+      expect(sent["ai_replies_left"]).toBe(0); // Claude's one turn is used
+    } finally {
+      delete process.env["HANDIN_CLI_ENTRY"];
+    }
+    const { roomDir, meta } = await openGroupRoom(a["code"]);
+    const { loadChat } = await import("../src/store/chat-store.js");
+    const helper = Object.values((await loadChat(roomDir, meta)).projection.members).find((m) => m.name === "Antigravity background")!;
+    const agy = fakeAgy(["[DONE] handin"]);
+    const running = runDelegate({ memberId: helper.member_id, runAgy: agy.run, pollMs: 30 });
+    expect(await running).toBe("finished");
+    // Its answer still wakes the chat that asked, with no turns left, so the user hears it.
+    const { checkSeat } = await import("../src/cli/hook-wait.js");
+    expect((await checkSeat(a["member_id"])).kind).toBe("wake");
+    const said = (await claude("handin_read", { member_id: a["member_id"] }))["messages"] as Json[];
+    expect(said.map((m) => m["body"])).toContain("handin");
+  });
+
   it("passes the model and effort the user asked for, and never swaps a chosen model for another", async () => {
     const script = join(home, "fake-codex2.mjs");
     const log = join(home, "codex-calls2.jsonl");
