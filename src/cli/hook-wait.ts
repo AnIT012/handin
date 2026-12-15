@@ -120,7 +120,15 @@ export async function findSeat(
       return { memberId: last, chatKey };
     }
     if (client === "claude-code") {
-      await forgetSeat(chatKey);
+      // The seat it named last is gone: the chat left that room.
+      if (last) {
+        await forgetSeat(chatKey);
+        return null;
+      }
+      // No handin call in the tail: a long chat whose calls scrolled out still holds the seat it
+      // claimed before. Never a fresh guess from recent joins, though.
+      const bound = await readSeatBinding(chatKey);
+      if (bound && (await seatIsOpen(bound.member_id))) return { memberId: bound.member_id, chatKey };
       return null;
     }
   }
@@ -235,7 +243,12 @@ export async function checkSeat(memberId: string, wokenThrough = 0): Promise<Sea
  */
 export const ANTIGRAVITY_MAX_HOLD_MS = 120 * 1000;
 
-export async function awaitingAnswer(memberId: string): Promise<boolean> {
+/**
+ * When this chat's own last room message is a question still waiting for an answer, the time it
+ * was asked; otherwise null. Not waiting: it marked the message done, someone wrote after it
+ * (even a closing message), or the AIs have used up their replies so nobody will be woken to answer.
+ */
+export async function openQuestionAt(memberId: string): Promise<number | null> {
   try {
     const { roomDir, meta } = await openGroupRoom(memberId);
     const { projection } = await loadChat(roomDir, meta);
@@ -247,11 +260,13 @@ export async function awaitingAnswer(memberId: string): Promise<boolean> {
         break;
       }
     }
-    if (mine < 0 || msgs[mine]!.done) return false;
+    if (mine < 0 || msgs[mine]!.done) return null;
     // Any later message from someone else counts as the answer, even one marked done.
-    return !msgs.slice(mine + 1).some((m) => m.member_id !== memberId);
+    if (msgs.slice(mine + 1).some((m) => m.member_id !== memberId)) return null;
+    if (remainingAiTurns(projection, meta.policy) <= 0) return null;
+    return msgs[mine]!.at;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -324,6 +339,8 @@ export async function runHookWait(params: {
   pollMs?: number;
   /** Ask the chat to show room messages it received but did not show. Off by default: it cost an extra turn. */
   showCheck?: boolean;
+  /** Antigravity: longest hold for one open question, counted from when it was asked (tests shorten it). */
+  antigravityHoldMs?: number;
 }): Promise<string> {
   const { client } = params;
   const stop = stopOutput(client);
@@ -362,10 +379,20 @@ export async function runHookWait(params: {
     let watchedSize = transcriptPath ? (await userMessageQueued(transcriptPath, Number.MAX_SAFE_INTEGER)).size : 0;
     let maxWaitMs = Math.max(0, params.maxWaitMs);
     if (client === "antigravity") {
-      // An unanswered question of its own may still wake it at once below; otherwise let go.
+      // A message already waiting wakes it at once below. Otherwise hold only for its own open
+      // question, and only until the hold time since it was asked: one hold per question in total,
+      // so later turns about something else are never held for it.
       const first = await checkSeat(seat.memberId, record.seq);
-      if (first.kind !== "wake" && !(await awaitingAnswer(seat.memberId))) return stop;
-      maxWaitMs = Math.min(maxWaitMs, ANTIGRAVITY_MAX_HOLD_MS);
+      if (first.kind !== "wake") {
+        const askedAt = await openQuestionAt(seat.memberId);
+        if (askedAt === null) return stop;
+        const holdMs = params.antigravityHoldMs ?? ANTIGRAVITY_MAX_HOLD_MS;
+        const left = askedAt + holdMs - Date.now();
+        if (left <= 0) return stop;
+        maxWaitMs = Math.min(maxWaitMs, left);
+      } else {
+        maxWaitMs = Math.min(maxWaitMs, ANTIGRAVITY_MAX_HOLD_MS);
+      }
     }
     const deadline = Date.now() + maxWaitMs;
     const pollMs = params.pollMs ?? 1000;
