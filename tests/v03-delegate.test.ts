@@ -1,11 +1,11 @@
-import { NUDGE_PROMPT, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile as writeTextFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHandinMcpServer } from "../src/index.js";
-import { NUDGE_PROMPT, readDelegate, runDelegate, writeDelegate, type RunAgy } from "../src/cli/delegate.js";
+import { NUDGE_PROMPT, readDelegate, runDelegate, startDelegate, writeDelegate, type RunAgy } from "../src/cli/delegate.js";
 import { openGroupRoom } from "../src/store/chat-store.js";
 
 /**
@@ -159,6 +159,18 @@ describe("handin delegate (background partner)", () => {
       await until(() => agy.calls.length === (i + 1) * 2);
     }
     expect(await running).toBe("failing");
+  });
+
+  it("takes its seat again when started a second time, instead of a second member or an error", async () => {
+    const { claude, a, p, roomDir } = await roomWithPartner();
+    // A watcher that exits at once stands in for the real one.
+    const entry = join(home, "noop.js");
+    await writeTextFile(entry, "", "utf8");
+    const again = await startDelegate({ code: a["code"], task: "now the docs", cwd: home, cliEntry: entry });
+    expect(again.memberId).toBe(p["member_id"]);
+    expect((await readDelegate(roomDir, p["member_id"]))?.task).toBe("now the docs");
+    const seated = ((await claude("handin_read", { member_id: a["member_id"] }))["members"] as string[]).filter((n) => n.startsWith("Antigravity background"));
+    expect(seated).toEqual(["Antigravity background"]);
   });
 
   it("marks its last word done when agy says it is finished, and is not woken by done messages", async () => {

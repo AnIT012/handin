@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { formatChatMessages, type ChatMessage } from "../core/chat.js";
-import { countChatEvents, formatCode, loadChat, openGroupRoom, writeCursor } from "../store/chat-store.js";
+import { countChatEvents, formatCode, loadChat, openGroupRoom, writeCursor, type GroupRoomMeta } from "../store/chat-store.js";
 import { callGroupTool } from "./group-cli.js";
 import { checkSeat, fitMessages, renderRoomMessage, roomBlock } from "./hook-wait.js";
 
@@ -250,6 +250,15 @@ export async function startDelegate(params: {
   cliEntry: string;
 }): Promise<{ name: string; memberId: string; code: string; logPath: string }> {
   const name = params.name ?? "Antigravity background";
+  // Already seated (its watcher stopped, or a new task for it): take the seat again instead of a second member.
+  const seated = await seatedDelegate(params.code, name);
+  if (seated) {
+    const { roomDir, meta, rec: had } = seated;
+    const rec: DelegateRecord = { ...had, task: params.task, cwd: params.cwd, mode: params.mode ?? had.mode };
+    const logPath = delegateLogPath(roomDir, had.member_id);
+    await writeDelegate(roomDir, alive(had.pid) ? rec : { ...rec, pid: await spawnWatcher(params.cliEntry, had.member_id, params.cwd, logPath) });
+    return { name, memberId: had.member_id, code: formatCode(meta.short_code), logPath };
+  }
   const joined = await callGroupTool(
     "handin_join",
     { code: params.code, name, client: "antigravity-cli", chat_title: `background: ${params.task.slice(0, 60)}` },
@@ -274,16 +283,40 @@ export async function startDelegate(params: {
     await writeDelegate(roomDir, { ...rec, pid: had.pid });
   } else {
     await writeDelegate(roomDir, rec);
-    const fh = await open(logPath, "a");
-    const child = spawn(process.execPath, [params.cliEntry, "delegate-run", "--member", memberId], {
-      cwd: params.cwd,
-      detached: true,
-      windowsHide: true,
-      stdio: ["ignore", fh.fd, fh.fd],
-    });
-    child.unref();
-    await fh.close();
-    await writeDelegate(roomDir, { ...rec, pid: child.pid ?? null });
+    await writeDelegate(roomDir, { ...rec, pid: await spawnWatcher(params.cliEntry, memberId, params.cwd, logPath) });
   }
   return { name, memberId, code: formatCode(meta.short_code), logPath };
+}
+
+async function spawnWatcher(cliEntry: string, memberId: string, cwd: string, logPath: string): Promise<number | null> {
+  const fh = await open(logPath, "a");
+  const child = spawn(process.execPath, [cliEntry, "delegate-run", "--member", memberId], {
+    cwd,
+    detached: true,
+    windowsHide: true,
+    stdio: ["ignore", fh.fd, fh.fd],
+  });
+  child.unref();
+  await fh.close();
+  return child.pid ?? null;
+}
+
+/** The background member of this name still seated in the room, with its record, if any. */
+async function seatedDelegate(
+  code: string,
+  name: string,
+): Promise<{ roomDir: string; meta: GroupRoomMeta; rec: DelegateRecord } | null> {
+  let opened: { roomDir: string; meta: GroupRoomMeta };
+  try {
+    opened = await openGroupRoom(code);
+  } catch {
+    return null;
+  }
+  const { projection } = await loadChat(opened.roomDir, opened.meta);
+  for (const m of Object.values(projection.members)) {
+    if (m.left_at !== null || m.name !== name) continue;
+    const rec = await readDelegate(opened.roomDir, m.member_id);
+    if (rec) return { ...opened, rec };
+  }
+  return null;
 }
