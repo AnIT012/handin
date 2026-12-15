@@ -305,19 +305,48 @@ function isOurHookCommand(cmd: unknown): boolean {
   return typeof cmd === "string" && /\bhook-wait\b/.test(cmd) && /--client\s+claude-code\b/.test(cmd);
 }
 
-/** Adds (or refreshes) our Stop hook in Claude Code settings, keeping every other hook as it is. */
-export function upsertClaudeStopHook(doc: Record<string, unknown>, command: string): Record<string, unknown> {
-  const hooks = doc["hooks"] && typeof doc["hooks"] === "object" ? { ...(doc["hooks"] as Record<string, unknown>) } : {};
-  const stop = Array.isArray(hooks["Stop"]) ? (hooks["Stop"] as Array<Record<string, unknown>>) : [];
-  const kept = stop
+function isOurPromptCommand(cmd: unknown): boolean {
+  return typeof cmd === "string" && /\bhook-prompt\b/.test(cmd) && /--client\s+claude-code\b/.test(cmd);
+}
+
+/** The prompt hook runs before every message the user sends, so it must be quick. */
+export const PROMPT_HOOK_TIMEOUT_S = 15;
+
+/** One event's hook groups with ours taken out and then added back once, every other hook kept as it is. */
+function withOurHook(
+  groups: unknown,
+  isOurs: (cmd: unknown) => boolean,
+  ours: Record<string, unknown>,
+): Array<Record<string, unknown>> {
+  const list = Array.isArray(groups) ? (groups as Array<Record<string, unknown>>) : [];
+  const kept = list
     .map((group) => {
       const inner = Array.isArray(group["hooks"]) ? (group["hooks"] as Array<Record<string, unknown>>) : [];
-      const rest = inner.filter((h) => !isOurHookCommand(h["command"]));
+      const rest = inner.filter((h) => !isOurs(h["command"]));
       return rest.length === inner.length ? group : { ...group, hooks: rest };
     })
     .filter((group) => !Array.isArray(group["hooks"]) || (group["hooks"] as unknown[]).length > 0);
-  kept.push({ hooks: [{ type: "command", command, timeout: HOOK_TIMEOUT_S["claude-code"] }] });
-  hooks["Stop"] = kept;
+  kept.push({ hooks: [ours] });
+  return kept;
+}
+
+/**
+ * Adds (or refreshes) our hooks in Claude Code settings, keeping every other hook as it is:
+ * Stop (wait for the room after a turn) and UserPromptSubmit (bring the rooms' unread messages
+ * along with the user's next message, so nobody has to say "check the room").
+ */
+export function upsertClaudeStopHook(doc: Record<string, unknown>, command: string): Record<string, unknown> {
+  const hooks = doc["hooks"] && typeof doc["hooks"] === "object" ? { ...(doc["hooks"] as Record<string, unknown>) } : {};
+  hooks["Stop"] = withOurHook(hooks["Stop"], isOurHookCommand, {
+    type: "command",
+    command,
+    timeout: HOOK_TIMEOUT_S["claude-code"],
+  });
+  hooks["UserPromptSubmit"] = withOurHook(hooks["UserPromptSubmit"], isOurPromptCommand, {
+    type: "command",
+    command: command.replace(/\bhook-wait\b/, "hook-prompt"),
+    timeout: PROMPT_HOOK_TIMEOUT_S,
+  });
   return { ...doc, hooks };
 }
 

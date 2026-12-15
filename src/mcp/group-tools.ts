@@ -307,6 +307,8 @@ async function readUnread(params: {
 }
 
 function buildReadResult(params: {
+  /** The room's folder: shared files are stored inside it and handed out as full paths. */
+  roomDir: string;
   meta: GroupRoomMeta;
   projection: ChatProjection;
   member: ChatMember;
@@ -357,7 +359,8 @@ function buildReadResult(params: {
       author: m.author,
       to: m.to,
       body: m.body,
-      attachments: m.attachments,
+      // Full paths, so the other chat can open the file without knowing where the room lives.
+      attachments: m.attachments.map((f) => resolve(params.roomDir, f)),
       done: m.done,
     })),
   };
@@ -458,6 +461,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
           const code = formatCode(meta.short_code);
           return okJson({
             ...buildReadResult({
+              roomDir,
               meta,
               projection,
               member,
@@ -566,7 +570,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
           say = `I'm back in room ${code}${others.length > 0 ? ` with ${names(others)}` : ""}.`;
         }
         return okJson({
-          ...buildReadResult({ meta, projection, member, unread, status, top, sayToUser: say }),
+          ...buildReadResult({ roomDir, meta, projection, member, unread, status, top, sayToUser: say }),
           topic: meta.topic,
           state_md: await readGroupStateMarkdown(roomDir),
         });
@@ -604,6 +608,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
               : "no_new_messages";
         return okJson(
           buildReadResult({
+            roomDir,
             meta,
             projection: res.projection,
             member: res.projection.members[member_id] ?? member,
@@ -682,6 +687,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
               : "sent";
         return okJson({
           ...buildReadResult({
+            roomDir,
             meta,
             projection: res.projection,
             member: me,

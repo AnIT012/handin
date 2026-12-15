@@ -32,6 +32,7 @@ import {
   type SupportedClientId,
 } from "./clients.js";
 import { defaultMaxWaitMs, HOOK_CLIENTS, readAllStdin, runHookWait, type HookClient } from "./hook-wait.js";
+import { runHookPrompt } from "./hook-prompt.js";
 import { callGroupTool, renderToolResult, runClaude, watchRooms } from "./group-cli.js";
 import { openInBrowser, startViewServer } from "./view-server.js";
 import { networkInterfaces } from "node:os";
@@ -282,6 +283,14 @@ async function cmdHookWait(parsed: ParsedArgs): Promise<void> {
   if (out) process.stdout.write(out + "\n");
 }
 
+/** `handin hook-prompt`: runs before each message the user sends; prints the rooms' unread messages for the chat. */
+async function cmdHookPrompt(parsed: ParsedArgs): Promise<void> {
+  const client = strFlag(parsed, "client") as HookClient | undefined;
+  if (!client || !HOOK_CLIENTS.includes(client)) return;
+  const out = await runHookPrompt({ client, stdinText: await readAllStdin() });
+  if (out) process.stdout.write(out + "\n");
+}
+
 async function cmdZeroSetup(parsed: ParsedArgs): Promise<void> {
   const dryRun = boolFlag(parsed, "dry-run");
   const verbose = boolFlag(parsed, "verbose");
@@ -524,6 +533,9 @@ async function main(): Promise<void> {
         break;
       case "hook-wait":
         await cmdHookWait(parsed);
+        break;
+      case "hook-prompt":
+        await cmdHookPrompt(parsed);
         break;
       case "mcp": {
         const rawDir = strFlag(parsed, "dir");

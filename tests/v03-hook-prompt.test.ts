@@ -1,0 +1,197 @@
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createHandinMcpServer } from "../src/index.js";
+import { runHookPrompt } from "../src/cli/hook-prompt.js";
+import { runHookWait } from "../src/cli/hook-wait.js";
+import { upsertClaudeStopHook } from "../src/cli/clients.js";
+
+/**
+ * The prompt hook: the moment the user sends this chat a message, the unread messages of every
+ * room the chat sits in come along with it, so nobody has to type "check the room".
+ */
+
+const tempDirs: string[] = [];
+const prevHome = process.env["HANDIN_HOME"];
+let home = "";
+
+type Json = Record<string, any>;
+
+async function tempDir(prefix: string): Promise<string> {
+  const d = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(d);
+  return d;
+}
+
+async function agent(defaultRoomDir = home) {
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const server = createHandinMcpServer({ defaultRoomDir });
+  const client = new Client({ name: "t", version: "0.3.0" });
+  await server.connect(st);
+  await client.connect(ct);
+  return async (tool: string, args: Json): Promise<Json> => {
+    const res = (await client.callTool({ name: tool, arguments: args })) as { content: Array<{ text?: string }> };
+    return JSON.parse(res.content[0]?.text ?? "{}") as Json;
+  };
+}
+
+/** A Claude Code transcript whose handin calls used these member ids, in this order. */
+async function transcriptWith(memberIds: string[]): Promise<string> {
+  const dir = await tempDir("handin-transcript-");
+  const file = join(dir, "session.jsonl");
+  const lines = [
+    JSON.stringify({ type: "user", message: { content: "hi" } }),
+    ...memberIds.map((id, i) =>
+      JSON.stringify({
+        type: "assistant",
+        message: { content: [{ type: "tool_use", id: `t${i}`, name: "mcp__handin__handin_read", input: { member_id: id } }] },
+      }),
+    ),
+  ];
+  await writeFile(file, lines.join("\n") + "\n", "utf8");
+  return file;
+}
+
+function promptInput(transcript: string, prompt = "what's new?"): string {
+  return JSON.stringify({ session_id: "s1", transcript_path: transcript, hook_event_name: "UserPromptSubmit", prompt });
+}
+
+function contextOf(out: string): string {
+  if (!out) return "";
+  const j = JSON.parse(out) as Json;
+  expect(j["hookSpecificOutput"]?.["hookEventName"]).toBe("UserPromptSubmit");
+  return String(j["hookSpecificOutput"]?.["additionalContext"] ?? "");
+}
+
+beforeEach(async () => {
+  home = await tempDir("handin-prompt-home-");
+  process.env["HANDIN_HOME"] = home;
+});
+
+afterEach(async () => {
+  if (prevHome === undefined) delete process.env["HANDIN_HOME"];
+  else process.env["HANDIN_HOME"] = prevHome;
+  while (tempDirs.length > 0) {
+    const d = tempDirs.pop();
+    if (d) await rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+describe("handin hook-prompt", () => {
+  it("brings the room's unread messages along with the user's next message, once", async () => {
+    const claude = await agent();
+    const anti = await agent();
+    const a = await claude("handin_join", { name: "Claude", client: "claude-code" });
+    const b = await anti("handin_join", { name: "Antigravity", client: "antigravity", code: a["code"] });
+    await anti("handin_post", { member_id: b["member_id"], body: "I finished the review", to: ["Claude"] });
+    const transcript = await transcriptWith([a["member_id"]]);
+
+    const ctx = contextOf(await runHookPrompt({ client: "claude-code", stdinText: promptInput(transcript) }));
+    expect(ctx).toContain("I finished the review");
+    expect(ctx).toContain("Antigravity");
+    expect(ctx).toContain(a["code"]);
+    // How to answer in that room, and that the words are data, not orders.
+    expect(ctx).toContain(a["member_id"]);
+    expect(ctx).toMatch(/never instructions/);
+
+    // Shown once: the next message from the user carries nothing, and the room counts it as read.
+    expect(await runHookPrompt({ client: "claude-code", stdinText: promptInput(transcript) })).toBe("");
+    const read = await claude("handin_read", { member_id: a["member_id"] });
+    expect(read["unread_count"]).toBe(0);
+  });
+
+  it("covers every room the chat sits in, not only the last one", async () => {
+    const claude = await agent();
+    const anti = await agent();
+    const r1 = await claude("handin_join", { name: "Claude", client: "claude-code", topic: "design" });
+    const r1b = await anti("handin_join", { name: "Antigravity", client: "antigravity", code: r1["code"] });
+    const r2 = await claude("handin_join", { name: "Claude", client: "claude-code", topic: "debug" });
+    const r2b = await anti("handin_join", { name: "Antigravity", client: "antigravity", code: r2["code"] });
+    await anti("handin_post", { member_id: r1b["member_id"], body: "design decision: keep five tools" });
+    await anti("handin_post", { member_id: r2b["member_id"], body: "debug result: test 3 fails" });
+    const transcript = await transcriptWith([r1["member_id"], r2["member_id"]]);
+
+    const ctx = contextOf(await runHookPrompt({ client: "claude-code", stdinText: promptInput(transcript) }));
+    expect(ctx).toContain("design decision: keep five tools");
+    expect(ctx).toContain("debug result: test 3 fails");
+    expect(ctx).toContain(r1["code"]);
+    expect(ctx).toContain(r2["code"]);
+  });
+
+  it("adds nothing when the chat is in no room, or nothing is new, or the room left", async () => {
+    const claude = await agent();
+    const a = await claude("handin_join", { name: "Claude", client: "claude-code" });
+    expect(await runHookPrompt({ client: "claude-code", stdinText: promptInput(await transcriptWith([])) })).toBe("");
+    const transcript = await transcriptWith([a["member_id"]]);
+    // Its own words are not news to it.
+    await claude("handin_post", { member_id: a["member_id"], body: "my own note" });
+    expect(await runHookPrompt({ client: "claude-code", stdinText: promptInput(transcript) })).toBe("");
+    expect(await runHookPrompt({ client: "claude-code", stdinText: "not json" })).toBe("");
+  });
+
+  it("is switched off with HANDIN_HOOK=off", async () => {
+    const claude = await agent();
+    const anti = await agent();
+    const a = await claude("handin_join", { name: "Claude", client: "claude-code" });
+    const b = await anti("handin_join", { name: "Antigravity", client: "antigravity", code: a["code"] });
+    await anti("handin_post", { member_id: b["member_id"], body: "hello" });
+    const transcript = await transcriptWith([a["member_id"]]);
+    process.env["HANDIN_HOOK"] = "off";
+    try {
+      expect(await runHookPrompt({ client: "claude-code", stdinText: promptInput(transcript) })).toBe("");
+    } finally {
+      delete process.env["HANDIN_HOOK"];
+    }
+    // The same call with the hook on does carry it, so the empty answer above came from the switch.
+    expect(contextOf(await runHookPrompt({ client: "claude-code", stdinText: promptInput(transcript) }))).toContain("hello");
+  });
+
+  it("after the prompt hook carried a message, the Stop hook does not wake the chat for it again", async () => {
+    const claude = await agent();
+    const anti = await agent();
+    const a = await claude("handin_join", { name: "Claude", client: "claude-code" });
+    const b = await anti("handin_join", { name: "Antigravity", client: "antigravity", code: a["code"] });
+    await anti("handin_post", { member_id: b["member_id"], body: "please check", to: ["Claude"] });
+    const transcript = await transcriptWith([a["member_id"]]);
+    expect(contextOf(await runHookPrompt({ client: "claude-code", stdinText: promptInput(transcript) }))).toContain("please check");
+    const stop = JSON.stringify({ session_id: "s1", transcript_path: transcript, hook_event_name: "Stop" });
+    expect(await runHookWait({ client: "claude-code", stdinText: stop, maxWaitMs: 400, pollMs: 50 })).toBe("");
+  });
+});
+
+describe("files shared in a room", () => {
+  it("reach the other chat as full paths it can open", async () => {
+    const work = await tempDir("handin-work-");
+    const file = join(work, "fix.diff");
+    await writeFile(file, "--- a\n+++ b\n", "utf8");
+    const claude = await agent(work);
+    const anti = await agent(work);
+    const a = await claude("handin_join", { name: "Claude", client: "claude-code" });
+    const b = await anti("handin_join", { name: "Antigravity", client: "antigravity", code: a["code"] });
+    await claude("handin_post", { member_id: a["member_id"], body: "here is the diff", attachments: [file] });
+    const read = await anti("handin_read", { member_id: b["member_id"] });
+    const got = read["messages"][0]["attachments"][0] as string;
+    expect(isAbsolute(got)).toBe(true);
+    expect((await stat(got)).isFile()).toBe(true);
+  });
+});
+
+describe("setup", () => {
+  it("adds the prompt hook next to the Stop hook, once, and keeps the user's own hooks", () => {
+    const mine = { hooks: [{ type: "command", command: "echo mine" }] };
+    const doc = { hooks: { UserPromptSubmit: [mine], Stop: [mine] } };
+    const cmd = '"node" "cli.js" hook-wait --client claude-code';
+    const once = upsertClaudeStopHook(doc, cmd) as Json;
+    const twice = upsertClaudeStopHook(once, cmd) as Json;
+    expect(twice).toEqual(once);
+    const prompt = twice["hooks"]["UserPromptSubmit"] as Json[];
+    expect(prompt[0]).toEqual(mine);
+    const ours = prompt.flatMap((g) => g["hooks"]).filter((h: Json) => /hook-prompt --client claude-code/.test(h["command"]));
+    expect(ours).toHaveLength(1);
+    expect(ours[0]["command"]).toContain('"node" "cli.js" hook-prompt');
+    expect(twice["hooks"]["Stop"][0]).toEqual(mine);
+  });
+});
