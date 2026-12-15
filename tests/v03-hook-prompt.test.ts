@@ -119,6 +119,9 @@ describe("handin hook-prompt", () => {
     expect(ctx).toContain("debug result: test 3 fails");
     expect(ctx).toContain(r1["code"]);
     expect(ctx).toContain(r2["code"]);
+    // Each room's topic leads its block, inside the markers.
+    expect(ctx).toMatch(/<room-messages id="[0-9a-f]+">\n\(room topic: design\)/);
+    expect(ctx).toMatch(/<room-messages id="[0-9a-f]+">\n\(room topic: debug\)/);
   });
 
   it("adds nothing when the chat is in no room, or nothing is new, or the room left", async () => {
@@ -223,6 +226,8 @@ describe("the Stop hook with several rooms", () => {
     expect(out["decision"]).toBe("block");
     expect(out["reason"]).toContain("design question");
     expect(out["reason"]).toContain(r1["code"]);
+    // Which room is which: the topic comes first inside the room block (a member wrote it, so it stays data).
+    expect(out["reason"]).toMatch(/<room-messages id="[0-9a-f]+">\n\(room topic: design\)/);
     expect(out["reason"]).toContain(r1["member_id"]);
     // Woken once for it: the next Stop does not wake for the same message again.
     expect(await runHookWait({ client: "claude-code", stdinText: stop, maxWaitMs: 400, pollMs: 50 })).toBe("");

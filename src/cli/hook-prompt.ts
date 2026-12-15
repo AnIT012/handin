@@ -10,6 +10,7 @@ import {
   renderRoomMessage,
   roomBlock,
   type HookClient,
+  withTopic,
 } from "./hook-wait.js";
 
 /**
@@ -116,7 +117,7 @@ export async function runHookPrompt(params: { client: HookClient; stdinText: str
         const { kept, text, left } = fitMessages(unread, (m) => renderRoomMessage(m, roomDir, code));
         // Only what was carried counts as read; the rest stays unread for handin_read.
         await writeCursor(roomDir, memberId, Math.max(...kept.map((m) => m.seq)));
-        news.push({ code, memberId, text, left });
+        news.push({ code, memberId, text: withTopic(meta.topic, text), left });
       } catch {
         // One room that cannot be read does not keep the others back.
       }

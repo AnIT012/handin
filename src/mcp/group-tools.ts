@@ -441,7 +441,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
         .optional()
         .describe("Always pass this: this chat's title or a few words on what it is doing (e.g. Fix login bug), so the user can tell the chats apart"),
       member_id: z.string().optional().describe("Your member_id from earlier, to resume after a restart"),
-      topic: z.string().optional().describe("New rooms: what the room is for, in a few words the user would recognise later"),
+      topic: z.string().optional().describe("New rooms: what the room is for, in a few words the user would recognise later. Start with [design], [debug] or [hq] when it helps tell rooms apart"),
       workspace_dir: z.string().optional().describe("New rooms: keep the room inside this project folder instead of the per-user location"),
       max_rounds_per_human: z.number().int().min(1).max(20).optional().describe("New rooms: AI rounds allowed each time the user speaks (default 3)"),
       human_label: z.string().optional().describe("New rooms: how the user appears in the room (default You)"),
@@ -635,7 +635,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
         .array(z.string())
         .optional()
         .describe("Files to share: only from this project folder or the temp folder, up to 10 MB, binaries only as images/PDF"),
-      done: z.boolean().optional().describe("This is your last word on the topic (no answer needed)"),
+      done: z.boolean().optional().describe("This is your last word on the topic (no answer needed). If this room was opened to work something out for another room, also post the conclusion there in one line"),
       wait_reply_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe("After sending, wait up to this long for the next message for you (default 0)"),
     },
     async (args) => {
@@ -767,7 +767,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
   // 5. handin_leave
   server.tool(
     "handin_leave",
-    "Leave your room, or end it for everyone with close_room=true (anyone waiting is released at once). Use when the user says stop, or the work is finished.",
+    "Leave your room, or end it for everyone with close_room=true (anyone waiting is released at once). Use when the user says stop, or the work is finished. If the room was opened to work something out for another room, post the conclusion there in one line first.",
     {
       member_id: z.string().min(1).describe("Your member_id from handin_join"),
       close_room: z.boolean().optional().describe("End the room for everyone (default: only you leave)"),
