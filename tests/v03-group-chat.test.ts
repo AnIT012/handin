@@ -290,6 +290,24 @@ describe("v0.3 group chat: human + 3 AI chats in one room", () => {
 
     const late = await anti.call("handin_post", { member_id: a.json.member_id, body: "hello?" });
     expect(late.json.code).toBe("ROOM_CLOSED");
+
+    // Joining a closed room asks first; with reopen it comes back with the same code, history and seats.
+    const asked = await anti.call("handin_join", { code: c.json.code, name: "Antigravity" });
+    expect(asked.json.code).toBe("ROOM_CLOSED");
+    expect(asked.json.say_to_user).toMatch(/reopen it with its history/);
+    const back = await anti.call("handin_join", { code: c.json.code, name: "Antigravity", reopen: true });
+    expect(back.isError).toBeFalsy();
+    expect(back.json.code).toBe(c.json.code);
+    expect(back.json.member_id).toBe(a.json.member_id); // its own seat, even though it was active a moment ago
+    expect(back.json.room_closed).toBe(false);
+    expect(back.json.say_to_user).toMatch(/reopened it with its history/);
+    const again = await anti.call("handin_post", { member_id: a.json.member_id, body: "hello again" });
+    expect(again.isError).toBeFalsy();
+    const history = await claude.call("handin_rooms", { code: c.json.code });
+    expect(JSON.stringify(history.json)).toContain("hello again");
+    // And it can be ended again.
+    const endAgain = await anti.call("handin_leave", { member_id: a.json.member_id, close_room: true });
+    expect(endAgain.json.room_closed).toBe(true);
   });
 
   it("stores rooms under HANDIN_HOME by default and inside the workspace only when asked; handin_rooms finds them", async () => {

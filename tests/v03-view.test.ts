@@ -160,6 +160,22 @@ describe("handin view server", () => {
     expect((await raw(port, url("art_STRAY_x.md"), { headers: tok })).status).toBe(404);
   });
 
+  it("ends a room and reopens it with the same code and history, only with the token", async () => {
+    const code = await makeRoom();
+    view = await startViewServer({ port: 0, cliPath: "unused" });
+    const port = portOf(view);
+    const tok = { "x-handin-token": view.token };
+    const path = `/api/rooms/${encodeURIComponent(code)}`;
+    const get = async () => JSON.parse((await raw(port, path, { headers: tok })).body).room;
+    expect((await raw(port, `${path}/close`, { method: "POST", headers: tok })).status).toBe(200);
+    expect((await get()).closed).toBe(true);
+    expect((await raw(port, `${path}/reopen`, { method: "POST" })).status).toBe(401);
+    expect((await raw(port, `${path}/reopen`, { method: "POST", headers: tok })).status).toBe(200);
+    const room = await get();
+    expect(room.closed).toBe(false);
+    expect(room.messages[0].body).toBe(EVIL);
+  });
+
   it("refuses requests addressed to another host name (DNS rebinding)", async () => {
     await makeRoom();
     view = await startViewServer({ port: 0, cliPath: "unused" });
@@ -385,6 +401,27 @@ describe("handin view page", () => {
   });
 });
 
+describe("view page end and reopen", () => {
+  it("names the button as ending the room, asks with a way back, and offers Reopen on an ended room", async () => {
+    const harness = fakeBrowser("tok9", { language: "ja-JP" });
+    const room = { code: "#ABCD", topic: "plan", closed: false, members: [], messages: [], ai_replies_left: 3, status_line: "" };
+    harness.routes["/api/rooms"] = { ok: true, rooms: [{ code: "#ABCD", topic: "plan", ai_count: 1, active: true, closed: false, updated_at: 1, project: "p" }] };
+    harness.routes["/api/rooms/%23ABCD"] = { ok: true, room };
+    harness.run();
+    await harness.settle();
+    expect(harness.byId("close-room").textContent).toBe("\u3053\u306e\u90e8\u5c4b\u3092\u7d42\u4e86"); // この部屋を終了
+    expect(harness.byId("close-room").hidden).toBe(false);
+    expect(harness.byId("reopen-room").hidden).toBe(true);
+
+    harness.emit("room", { ...room, closed: true });
+    expect(harness.byId("close-room").hidden).toBe(true);
+    expect(harness.byId("reopen-room").hidden).toBe(false);
+    harness.byId("reopen-room").fire("click");
+    await harness.settle();
+    expect(harness.calls.some((c) => c.path === "/api/rooms/%23ABCD/reopen" && c.method === "POST")).toBe(true);
+  });
+});
+
 describe("view page language and turn line", () => {
   const room = {
     code: "#ABCD",
@@ -532,7 +569,7 @@ class FakeEl {
 }
 
 function fakeBrowser(token: string, nav: Record<string, unknown> = {}, osDark = false) {
-  const ids = ["boot", "theme", "settings-btn", "settings", "rooms", "members", "close-room", "timeline", "room-code", "room-topic", "status", "main", "placeholder", "live", "notice"];
+  const ids = ["boot", "theme", "settings-btn", "settings", "rooms", "members", "close-room", "timeline", "room-code", "room-topic", "status", "main", "placeholder", "live", "notice", "reopen-room"];
   const byIdMap = new Map(ids.map((id) => [id, new FakeEl("div", id)]));
   byIdMap.get("boot")!.setAttribute("data-token", token);
   for (const mode of ["light", "dark", "auto"]) {

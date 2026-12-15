@@ -64,7 +64,14 @@ export interface RoomClosedEvent extends ChatEventBase {
   reason: string | null;
 }
 
-export type ChatEvent = MemberJoinedEvent | MemberLeftEvent | MessagePostedEvent | RoomClosedEvent;
+/** Undoes a close: same code, history and seats. */
+export interface RoomReopenedEvent extends ChatEventBase {
+  kind: "room_reopened";
+  member_id: string | null;
+  reason: string | null;
+}
+
+export type ChatEvent = MemberJoinedEvent | MemberLeftEvent | MessagePostedEvent | RoomClosedEvent | RoomReopenedEvent;
 
 export interface ChatMember {
   member_id: string;
@@ -171,7 +178,10 @@ export function projectChat(events: readonly ChatEvent[], options: ProjectChatOp
         break;
       }
       case "room_closed":
-        closed = closed ?? { at: ev.at, reason: ev.reason };
+        closed = { at: ev.at, reason: ev.reason };
+        break;
+      case "room_reopened":
+        closed = null;
         break;
     }
   }
@@ -271,7 +281,7 @@ export function planPostMessage(
   input: PlanPostInput,
 ): GuardResult<MessagePostedEvent> {
   if (proj.closed) {
-    return { ok: false, code: "ROOM_CLOSED", message: "This room is closed. Start a new room with handin_join." };
+    return { ok: false, code: "ROOM_CLOSED", message: "This room is closed. To keep using it, call handin_join with its code and reopen=true; or open a new room." };
   }
   const member = proj.members[input.member_id];
   if (!member) {

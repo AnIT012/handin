@@ -519,6 +519,10 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
       workspace_dir: z.string().optional().describe("New rooms: keep the room inside this project folder instead of the per-user location"),
       max_rounds_per_human: z.number().int().min(1).max(20).optional().describe("New rooms: AI rounds allowed each time the user speaks (default 3)"),
       human_label: z.string().optional().describe("New rooms: how the user appears in the room (default You)"),
+      reopen: z
+        .boolean()
+        .optional()
+        .describe("The room was closed and the user wants it back: reopen it with the same code, history and seats. Only when the user asks for this room."),
     },
     async (args) => {
       try {
@@ -567,10 +571,23 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
         const code = formatCode(meta.short_code);
 
         let { projection } = await loadChat(roomDir, meta);
+        let reopened = false;
         if (projection.closed) {
-          return errJson("ROOM_CLOSED", `${code} is closed. Call handin_join without a code to open a new room.`, {
-            say_to_user: `Room ${code} is closed. I can open a new room if you like.`,
+          if (!args.reopen) {
+            return errJson(
+              "ROOM_CLOSED",
+              `${code} is closed. If the user wants this room back, call handin_join again with the same code and reopen=true (history and seats are kept); otherwise call handin_join without a code to open a new room.`,
+              { say_to_user: `Room ${code} is closed. I can reopen it with its history, or open a new room.` },
+            );
+          }
+          projection = await appendChatEvent(roomDir, meta, {
+            kind: "room_reopened",
+            event_id: makeId("evt", nowMs),
+            at: nowMs,
+            member_id: null,
+            reason: `Reopened by ${args.name}`,
           });
+          reopened = true;
         }
 
         let member: ChatMember | undefined = args.chat_ref ? findActiveMemberByChatRef(projection, args.chat_ref) : undefined;
@@ -579,7 +596,8 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
           const sameName = findActiveMemberByName(projection, normalizeMemberName(args.name));
           if (sameName) {
             const idleFor = nowMs - (await lastActivity(roomDir, projection, sameName));
-            if (idleFor < memberIdleMs()) {
+            // A room someone just reopened: its seats are from before the close, so this chat takes its own back.
+            if (!reopened && idleFor < memberIdleMs()) {
               return errJson(
                 "NAME_TAKEN",
                 `'${args.name}' is already active in ${code} from another chat. Rejoin with your member_id (or the same chat_ref), or use a different name such as '${args.name}-2'.`,
@@ -642,6 +660,10 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
         } else {
           top = `${member.name} is back in ${code}.`;
           say = `I'm back in room ${code}${others.length > 0 ? ` with ${names(others)}` : ""}.`;
+        }
+        if (reopened) {
+          top = `${code} was closed and is open again (same code and history).\n` + top;
+          say = `Room ${code} was closed, so I reopened it with its history. ` + say;
         }
         top += notShownNote(notShown);
         // Whether this app will get room messages by itself: from the hooks' own heartbeat, no test message.

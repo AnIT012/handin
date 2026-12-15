@@ -335,6 +335,18 @@ async function wakeMember(code: string, name: string, cliPath: string, allowLaun
   };
 }
 
+async function reopenRoom(code: string): Promise<void> {
+  const { roomDir, meta } = await openGroupRoom(code);
+  const nowMs = Date.now();
+  await appendChatEvent(roomDir, meta, {
+    kind: "room_reopened",
+    event_id: makeId("evt", nowMs),
+    at: nowMs,
+    member_id: null,
+    reason: "Reopened from handin view",
+  });
+}
+
 async function closeRoom(code: string): Promise<void> {
   const { roomDir, meta } = await openGroupRoom(code);
   const nowMs = Date.now();
@@ -476,7 +488,7 @@ export async function startViewServer(options: ViewServerOptions): Promise<ViewS
       return;
     }
 
-    const m = /^\/api\/rooms\/([^/]+)(\/stream|\/wake|\/close)?$/.exec(url.pathname);
+    const m = /^\/api\/rooms\/([^/]+)(\/stream|\/wake|\/close|\/reopen)?$/.exec(url.pathname);
     const codeMatch = m ? CODE_RE.exec(decodeURIComponent(m[1]!)) : null;
     if (!m || !codeMatch) {
       sendJson(res, 404, { ok: false, message: "Not found" });
@@ -542,6 +554,12 @@ export async function startViewServer(options: ViewServerOptions): Promise<ViewS
       const remote = req.socket.remoteAddress ?? "";
       const local = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
       sendJson(res, 200, await wakeMember(code, name, options.cliPath, local));
+      return;
+    }
+
+    if (req.method === "POST" && action === "/reopen") {
+      await reopenRoom(code);
+      sendJson(res, 200, { ok: true });
       return;
     }
 
@@ -645,8 +663,9 @@ export const VIEW_SCRIPT = `
     activeNow: "\\u3044\\u307e\\u52d5\\u3044\\u3066\\u3044\\u307e\\u3059",
     idle: "\\u6b62\\u307e\\u3063\\u3066\\u3044\\u307e\\u3059",
     wake: "\\u547c\\u3073\\u623b\\u3059",
-    close: "\\u90e8\\u5c4b\\u3092\\u9589\\u3058\\u308b",
-    closeAsk: function (c) { return c + " \\u3092\\u5168\\u54e1\\u5206\\u9589\\u3058\\u307e\\u3059\\u304b\\uff1f\\u4e2d\\u306e AI \\u306f\\u5f85\\u3064\\u306e\\u3092\\u3084\\u3081\\u307e\\u3059\\u3002"; },
+    close: "\\u3053\\u306e\\u90e8\\u5c4b\\u3092\\u7d42\\u4e86",
+    reopen: "\\u3053\\u306e\\u90e8\\u5c4b\\u3092\\u518d\\u958b",
+    closeAsk: function (c) { return c + " \\u3092\\u5168\\u54e1\\u5206\\u7d42\\u4e86\\u3057\\u307e\\u3059\\u304b\\uff1f\\u4e2d\\u306e AI \\u306f\\u5f85\\u3064\\u306e\\u3092\\u3084\\u3081\\u307e\\u3059\\u3002\\u4f1a\\u8a71\\u306f\\u6b8b\\u308a\\u3001\\u3042\\u3068\\u304b\\u3089\\u300c\\u3053\\u306e\\u90e8\\u5c4b\\u3092\\u518d\\u958b\\u300d\\u3067\\u623b\\u305b\\u307e\\u3059\\u3002"; },
     copy: "\\u30b3\\u30d4\\u30fc", copied: "\\u30b3\\u30d4\\u30fc\\u3057\\u307e\\u3057\\u305f",
     final: "\\u307e\\u3068\\u3081",
     look: "\\u898b\\u305f\\u76ee",
@@ -677,8 +696,9 @@ export const VIEW_SCRIPT = `
     reach: { listening: "Reads right away", thinking: "Thinking", dropbox: "Gets it through Dropbox", background: "Standing by in the background", next_input: "Gets it when you next type in its chat" },
     seen: function (a) { return "last seen " + a; },
     activeNow: "Active", idle: "Idle", wake: "Wake",
-    close: "Close room",
-    closeAsk: function (c) { return "Close " + c + " for everyone? The AIs in it stop waiting."; },
+    close: "End this room",
+    reopen: "Reopen this room",
+    closeAsk: function (c) { return "End " + c + " for everyone? The AIs in it stop waiting. The conversation stays, and you can reopen it from here."; },
     copy: "Copy", copied: "Copied", final: "final",
     look: "Appearance", light: "Light", dark: "Dark", auto: "Auto",
     ago: function (ms) {
@@ -932,6 +952,7 @@ export const VIEW_SCRIPT = `
   var dc = $("drawer-close"); if (dc) dc.setAttribute("aria-label", T.closeList);
   var mb = $("menu-btn"); if (mb) mb.setAttribute("aria-label", T.rooms);
   setText("close-room", T.close);
+  setText("reopen-room", T.reopen);
   setText("live", T.connecting);
 
   function roomRow(r) {
@@ -1014,6 +1035,8 @@ export const VIEW_SCRIPT = `
     });
     var close = $("close-room");
     if (close) close.hidden = room.closed;
+    var reopen = $("reopen-room");
+    if (reopen) reopen.hidden = !room.closed;
   }
 
   function renderTimeline(room) {
@@ -1121,6 +1144,11 @@ export const VIEW_SCRIPT = `
     if (!current) return;
     if (!window.confirm(T.closeAsk(current))) return;
     api("/api/rooms/" + encodeURIComponent(current) + "/close", "POST", {}).then(function () { select(current); });
+  });
+
+  on("reopen-room", "click", function () {
+    if (!current) return;
+    api("/api/rooms/" + encodeURIComponent(current) + "/reopen", "POST", {}).then(function () { select(current); loadRooms(); });
   });
 
   loadRooms().then(function () {
@@ -1257,6 +1285,9 @@ header.top-wrap { border-bottom:1px solid var(--line); }
 .bottom { max-width:720px; width:100%; margin:0 auto; display:flex; align-items:center; padding:10px 20px 16px; }
 .quiet { margin-left:auto; border:0; background:transparent; color:var(--sub); font-size:13px; padding:8px 4px; cursor:pointer; }
 .quiet:hover { color:var(--text); text-decoration:underline; }
+/* On an ended room, bringing it back is the one thing to do here, so it reads as a button. */
+#reopen-room { color:var(--me-text); background:var(--me); font-weight:700; border-radius:10px; padding:8px 14px; }
+#reopen-room:hover { text-decoration:none; filter:brightness(1.1); }
 .status { display:none; }
 .empty { color:var(--sub); font-size:14px; padding:8px 10px; }
 [hidden] { display:none !important; }
@@ -1309,7 +1340,7 @@ export function renderViewHtml(token: string, nonce: string): string {
     <div id="people" class="people" hidden><div id="members"></div></div>
     <div id="notice" class="notice" hidden></div>
     <div id="timeline" aria-live="polite"></div>
-    <div class="bottom"><span id="status" class="status"></span><button id="close-room" class="quiet" type="button">Close room</button></div>
+    <div class="bottom"><span id="status" class="status"></span><button id="close-room" class="quiet" type="button">End this room</button><button id="reopen-room" class="quiet" type="button" hidden>Reopen this room</button></div>
   </main>
 </div>
 <div id="boot" data-token="${token}" hidden></div>
