@@ -130,6 +130,18 @@ describe("reading the two transcript layouts", () => {
     expect(memberIdsFromTranscript(text, "antigravity")).toEqual([A, A]);
   });
 
+  it("reads Antigravity 2.0 as it really writes: every string argument JSON-encoded, outputs led by time lines", () => {
+    // The shape of a real Antigravity 2.0 transcript (2026-12-15), with made-up ids.
+    const q = (v: string) => JSON.stringify(v);
+    const text = [
+      line({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "call_mcp_tool", args: { ServerName: q("handin"), ToolName: q("handin_join"), Arguments: JSON.stringify({ name: "Antigravity", code: "#BN8V" }) } }] }),
+      line({ type: "GENERIC", content: `Created At: 2026-12-15T09:18:45+09:00\nCompleted At: 2026-12-15T09:18:46+09:00\n${JSON.stringify({ ok: true, member_id: A })}` }),
+      line({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "call_mcp_tool", args: { ServerName: q("handin"), ToolName: q("handin_read"), Arguments: JSON.stringify({ member_id: B, wait_ms: 0 }) } }] }),
+      line({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command", args: { CommandLine: q(`npx handin post --member ${A} --body "hi"`), Cwd: q("C:/x") } }] }),
+    ].join("\n");
+    expect(memberIdsFromTranscript(text, "antigravity")).toEqual([A, B, A]);
+  });
+
   it("reads the seat from a handin command Antigravity ran in its shell, and nothing else there", () => {
     const run = (cmd: string) => line({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command", args: { CommandLine: cmd, Cwd: "x" } }] });
     expect(memberIdsFromTranscript(run(`node "C:/tools/handin/dist/cli/index.js" post --member ${A} --body "hi"`), "antigravity")).toEqual([A]);

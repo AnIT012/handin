@@ -34,7 +34,7 @@ import {
 import { defaultMaxWaitMs, HOOK_CLIENTS, readAllStdin, runHookWait, type HookClient } from "./hook-wait.js";
 import { runHookPrompt } from "./hook-prompt.js";
 import { agyRunner, runDelegate, startDelegate } from "./delegate.js";
-import { runHq, setupHq } from "./hq.js";
+import { processAlive, runHq, setupHq } from "./hq.js";
 import { callGroupTool, renderToolResult, runClaude, watchRooms } from "./group-cli.js";
 import { openInBrowser, startViewServer } from "./view-server.js";
 import { networkInterfaces } from "node:os";
@@ -334,6 +334,10 @@ async function cmdHq(parsed: ParsedArgs): Promise<void> {
     return;
   }
   const rec = await setupHq({ dir: resolve(dir), cwd: resolve(strFlag(parsed, "cwd") ?? process.cwd()), topic: strFlag(parsed, "topic") });
+  if (rec.resumed && processAlive(rec.pid)) {
+    console.log(`HQ room ${rec.code} is already running for ${rec.dir}.`);
+    return;
+  }
   const { spawn } = await import("node:child_process");
   const { open } = await import("node:fs/promises");
   const fh = await open(join(rec.roomDir, "hq.log"), "a");
@@ -344,7 +348,7 @@ async function cmdHq(parsed: ParsedArgs): Promise<void> {
   });
   child.unref();
   await fh.close();
-  console.log(`HQ room ${rec.code} is ready. Duet reads ${join(rec.dir, "DUET.md")} and writes into ${join(rec.dir, "inbox")}.`);
+  console.log(`HQ room ${rec.code} is ${rec.resumed ? "running again" : "ready"}. Duet reads ${join(rec.dir, "DUET.md")} and writes into ${join(rec.dir, "inbox")}.`);
 }
 
 async function cmdHqRun(parsed: ParsedArgs): Promise<void> {

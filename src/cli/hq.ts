@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { cleanLabel, renderGroupStateMarkdown } from "../core/chat.js";
-import { countChatEvents, formatCode, loadChat, openGroupRoom } from "../store/chat-store.js";
+import { countChatEvents, formatCode, listRooms, loadChat, openGroupRoom } from "../store/chat-store.js";
 import { atomicWriteFile } from "../store/folder-store.js";
 import { callGroupTool } from "./group-cli.js";
 import { runDelegate, writeDelegate, type RunAgy } from "./delegate.js";
@@ -28,6 +28,8 @@ export interface HqRecord {
   duet_member_id: string;
   commander_member_id: string;
   created_at: number;
+  /** The `hq-run` watcher's process, so starting HQ again never runs two. */
+  pid?: number | null;
 }
 
 const HQ_FILE = "hq.json";
@@ -102,11 +104,55 @@ export function duetGuide(code: string): string {
  * `handin hq`: makes the HQ room on this PC, seats Duet and the commander in it, and sets up the
  * Dropbox window. Does not start the watcher (see `runHq`).
  */
+/** An open HQ room on this PC whose window is this folder, if any. */
+export async function findHq(dir: string): Promise<(HqRecord & { roomDir: string }) | null> {
+  const want = resolve(dir).toLowerCase();
+  for (const r of await listRooms()) {
+    if (r.kind !== "group") continue;
+    try {
+      const { roomDir, meta } = await openGroupRoom(r.code);
+      const rec = await readHq(roomDir);
+      if (!rec || resolve(rec.dir).toLowerCase() !== want) continue;
+      const { projection } = await loadChat(roomDir, meta);
+      if (projection.closed) continue;
+      const cmd = projection.members[rec.commander_member_id];
+      if (!cmd || cmd.left_at !== null) continue;
+      return { ...rec, roomDir };
+    } catch {
+      // a room that cannot be read is not the one
+    }
+  }
+  return null;
+}
+
+/** True while a process with this id is running. */
+export function processAlive(pid: number | null | undefined): boolean {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function writeHq(roomDir: string, rec: HqRecord): Promise<void> {
+  await atomicWriteFile(hqRecordPath(roomDir), JSON.stringify(rec, null, 2) + "\n");
+}
+
 export async function setupHq(params: {
   dir: string;
   cwd: string;
   topic?: string | undefined;
-}): Promise<HqRecord & { roomDir: string }> {
+}): Promise<HqRecord & { roomDir: string; resumed: boolean }> {
+  // Started again on the same folder (after a restart): the same room, never a second one.
+  const existing = await findHq(params.dir);
+  if (existing) {
+    await mkdir(join(params.dir, "inbox", "done"), { recursive: true });
+    await mkdir(join(params.dir, "inbox", "rejected"), { recursive: true });
+    await writeFile(join(params.dir, "DUET.md"), duetGuide(existing.code), "utf8");
+    return { ...existing, resumed: true };
+  }
   const duet = await callGroupTool("handin_join", {
     name: DUET_NAME,
     client: "claude-duet",
@@ -130,7 +176,7 @@ export async function setupHq(params: {
     commander_member_id: String(cmd.json["member_id"]),
     created_at: Date.now(),
   };
-  await atomicWriteFile(hqRecordPath(roomDir), JSON.stringify(rec, null, 2) + "\n");
+  await writeHq(roomDir, rec);
   await writeDelegate(roomDir, {
     member_id: rec.commander_member_id,
     name: COMMANDER_NAME,
@@ -146,7 +192,7 @@ export async function setupHq(params: {
   await mkdir(join(params.dir, "inbox", "rejected"), { recursive: true });
   await writeFile(join(params.dir, "DUET.md"), duetGuide(code), "utf8");
   await syncHqOnce(roomDir, rec);
-  return { ...rec, roomDir };
+  return { ...rec, roomDir, resumed: false };
 }
 
 async function moveAside(from: string, toDir: string): Promise<void> {
@@ -198,7 +244,8 @@ export async function ingestInbox(roomDir: string, rec: HqRecord, nowMs = Date.n
     if (!body) continue;
     const key = ingestKey(f.name, body);
     if (seen.has(key)) {
-      await moveAside(f.path, join(rec.dir, "inbox", "done"));
+      // Back again (a move that failed, a late sync): finish moving it where it belongs.
+      await moveAside(f.path, join(rec.dir, "inbox", seen.has(`rejected:${key}`) ? "rejected" : "done"));
       continue;
     }
     const res = await callGroupTool("handin_post", {
@@ -210,7 +257,8 @@ export async function ingestInbox(roomDir: string, rec: HqRecord, nowMs = Date.n
     if (!res.ok && res.json["code"] === "SECRET_GUARD_BLOCKED") {
       // Never retried, and only its name reaches the room.
       seen.add(key);
-      ingested.push(key);
+      seen.add(`rejected:${key}`);
+      ingested.push(key, `rejected:${key}`);
       await writeIngested(roomDir, ingested);
       await moveAside(f.path, join(rec.dir, "inbox", "rejected"));
       await callGroupTool("handin_post", {
@@ -267,6 +315,7 @@ export async function runHq(params: {
   const rec = await readHq(roomDir);
   if (!rec) throw new Error(`${params.code} is not an HQ room`);
   const pollMs = params.pollMs ?? 2000;
+  await writeHq(roomDir, { ...rec, pid: process.pid });
   let stopped = false;
   const commander = runDelegate({
     memberId: rec.commander_member_id,
@@ -286,8 +335,9 @@ export async function runHq(params: {
       await ingestInbox(roomDir, rec);
       const count = await countChatEvents(roomDir);
       const waiting = (await inboxFiles(rec.dir, Date.now())).map((f) => f.name).join("\n");
-      // Rewritten when the room changed or the inbox did, and at least once a minute so the time stays fresh.
-      if (count !== lastCount || waiting !== lastWaiting || Date.now() - lastExport > 60000) {
+      // Rewritten when the room changed or the inbox did, else every 10 minutes so the time shows
+      // the PC is awake (each write is a new Dropbox version, so not more often).
+      if (count !== lastCount || waiting !== lastWaiting || Date.now() - lastExport > 10 * 60 * 1000) {
         await exportState(roomDir, rec);
         lastCount = count;
         lastWaiting = waiting;

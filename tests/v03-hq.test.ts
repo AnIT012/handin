@@ -138,6 +138,28 @@ describe("handin hq (Duet's window in Dropbox)", () => {
     // Not tried again.
     await syncHqOnce(hq.roomDir, hq);
     expect((await roomMessages(hq.code)).length).toBe(1);
+    // Dropbox brings it back (the first move failed): it goes to rejected/ again, never to done/.
+    await duetWrites("keys.md", `use this: ${key}`);
+    await syncHqOnce(hq.roomDir, hq);
+    expect(await readdir(join(box, "inbox", "done"))).toEqual([]);
+    expect((await roomMessages(hq.code)).length).toBe(1);
+  });
+
+  it("takes up the same HQ again when started twice on one folder, instead of a second room", async () => {
+    const first = await setupHq({ dir: box, cwd: home });
+    await duetWrites("a.md", "hello");
+    await syncHqOnce(first.roomDir, first);
+    const again = await setupHq({ dir: box, cwd: home });
+    expect(again.resumed).toBe(true);
+    expect(again.code).toBe(first.code);
+    expect(again.commander_member_id).toBe(first.commander_member_id);
+    expect(await readFile(join(box, "STATE.md"), "utf8")).toContain("hello");
+    // A closed HQ is not taken up: a new one is made.
+    const duet = await agent();
+    await duet("handin_leave", { member_id: first.duet_member_id, close_room: true });
+    const fresh = await setupHq({ dir: box, cwd: home });
+    expect(fresh.resumed).toBe(false);
+    expect(fresh.code).not.toBe(first.code);
   });
 
   it("runs Duet's window and the commander together; the commander knows the other rooms and answers", async () => {

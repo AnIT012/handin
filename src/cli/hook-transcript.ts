@@ -56,6 +56,32 @@ function parseObj(v: unknown): Record<string, unknown> | null {
   }
 }
 
+/**
+ * Antigravity 2.0 writes each string argument JSON-encoded (`"ToolName": "\"handin_read\""`).
+ * Seen in a real transcript: without decoding, no handin call was found at all.
+ */
+function decodeArgs(input: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(input)) {
+    if (typeof v === "string" && v.length >= 2 && v.startsWith('"') && v.endsWith('"')) {
+      try {
+        const d = JSON.parse(v) as unknown;
+        out[k] = typeof d === "string" ? d : v;
+        continue;
+      } catch {
+        // not an encoded string after all
+      }
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+/** Antigravity 2.0 starts a tool's output with "Created At: …" / "Completed At: …" lines. */
+function stripStepTimes(text: string): string {
+  return text.replace(/^(?:(?:Created|Completed) At: [^\n]*\r?\n)+/, "");
+}
+
 /** The handin tool a call is, or null. Antigravity may call it through a generic MCP tool. */
 export function handinToolOf(name: string, input: Record<string, unknown>): string | null {
   const direct = HANDIN_TOOL_RE.exec(name);
@@ -152,7 +178,7 @@ function antigravityEvents(lines: Array<Record<string, unknown>>): TranscriptEve
       lastCalls = [];
       for (const c of calls) {
         if (typeof c["name"] !== "string") continue;
-        const input = parseObj(c["args"]) ?? {};
+        const input = decodeArgs(parseObj(c["args"]) ?? {});
         const tool = handinToolOf(c["name"], input);
         const cli = tool ? null : handinCli(input);
         // A CLI run's output is plain text, not a handin result: it is not read as one.
@@ -162,7 +188,7 @@ function antigravityEvents(lines: Array<Record<string, unknown>>): TranscriptEve
       }
     } else if (type === "GENERIC") {
       // Returns follow their calls in order; with several calls in one step we cannot tell which.
-      out.push({ k: "result", callName: lastCalls.length === 1 ? lastCalls[0]! : null, text: blockText(entry["content"]) });
+      out.push({ k: "result", callName: lastCalls.length === 1 ? lastCalls[0]! : null, text: stripStepTimes(blockText(entry["content"])) });
       lastCalls = lastCalls.slice(1);
     }
   }
