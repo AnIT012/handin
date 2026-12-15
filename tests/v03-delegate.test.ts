@@ -1,11 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { NUDGE_PROMPT, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHandinMcpServer } from "../src/index.js";
-import { readDelegate, runDelegate, writeDelegate, type RunAgy } from "../src/cli/delegate.js";
+import { NUDGE_PROMPT, readDelegate, runDelegate, writeDelegate, type RunAgy } from "../src/cli/delegate.js";
 import { openGroupRoom } from "../src/store/chat-store.js";
 
 /**
@@ -135,6 +135,30 @@ describe("handin delegate (background partner)", () => {
     await partner("handin_leave", { member_id: p["member_id"] });
     expect(await running).toBe("gone");
     expect(agy.calls).toHaveLength(2);
+  });
+
+  it("asks once more in the same conversation when agy ends a turn with no text, and posts that answer", async () => {
+    const { claude, partner, a, p } = await roomWithPartner();
+    const agy = fakeAgy(["", "Three tabs; two hide the log."]);
+    const running = runDelegate({ memberId: p["member_id"], runAgy: agy.run, pollMs: 30 });
+    await claude("handin_post", { member_id: a["member_id"], body: "three tabs or two?", to: ["Antigravity background"] });
+    await until(async () => (await claude("handin_read", { member_id: a["member_id"] }))["messages"]?.some?.((m: Json) => /hide the log/.test(m["body"])) ?? false);
+    expect(agy.calls).toHaveLength(2);
+    expect(agy.calls[1]!.conversationId).toBe("conv-xyz");
+    expect(agy.calls[1]!.prompt).toBe(NUDGE_PROMPT);
+    await partner("handin_leave", { member_id: p["member_id"] });
+    expect(await running).toBe("gone");
+  });
+
+  it("counts a turn that stays silent as failed, so it ends instead of dropping questions unseen", async () => {
+    const { claude, a, p } = await roomWithPartner();
+    const agy = fakeAgy(["", "", "", "", "", ""]);
+    const running = runDelegate({ memberId: p["member_id"], runAgy: agy.run, pollMs: 30, maxFailures: 3 });
+    for (const [i, body] of ["one?", "two?", "three?"].entries()) {
+      await claude("handin_post", { member_id: a["member_id"], body, to: ["Antigravity background"], author: "human" });
+      await until(() => agy.calls.length === (i + 1) * 2);
+    }
+    expect(await running).toBe("failing");
   });
 
   it("marks its last word done when agy says it is finished, and is not woken by done messages", async () => {

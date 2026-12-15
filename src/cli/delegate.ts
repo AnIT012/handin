@@ -43,6 +43,10 @@ const DONE_MARK = "[DONE]";
 /** A Windows command line holds about 32k characters; the prompt travels as one argument. */
 const MAX_PROMPT_CHARS = 20000;
 
+/** Sent once in the same conversation when a turn ended with no text (seen live: agy read files, then stopped). */
+export const NUDGE_PROMPT =
+  "Your last turn ended without a reply, so nothing reached the room. Write now, as plain text, the message to post in the room, and nothing else.";
+
 function recordPath(roomDir: string, memberId: string): string {
   return join(roomDir, "delegates", `${memberId}.json`);
 }
@@ -183,15 +187,22 @@ export async function runDelegate(params: {
         });
         try {
           log(`turn for ${check.code} (messages through ${check.newest})`);
-          const turn = await params.runAgy({ prompt, conversationId: rec.conversation_id, cwd: rec.cwd, mode: rec.mode });
-          failures = 0;
+          let turn = await params.runAgy({ prompt, conversationId: rec.conversation_id, cwd: rec.cwd, mode: rec.mode });
           // Read again before saving: `handin delegate` may have changed the record while agy ran.
           const now = (await readDelegate(roomDir, memberId)) ?? rec;
           await writeDelegate(roomDir, { ...now, conversation_id: turn.conversationId });
+          if (!turn.response.trim()) {
+            log("agy ended its turn without a reply; asking once more");
+            turn = await params.runAgy({ prompt: NUDGE_PROMPT, conversationId: turn.conversationId, cwd: rec.cwd, mode: rec.mode });
+          }
+          // A silent turn is a failed turn, never "nothing to say": the question would go unanswered unseen.
+          if (!turn.response.trim()) throw new Error("agy gave no reply");
+          failures = 0;
           let body = turn.response.trim();
           const done = body.startsWith(DONE_MARK);
           if (done) body = body.slice(DONE_MARK.length).trim();
-          if (body) {
+          if (!body) body = "(finished, nothing more to add)";
+          {
             const res = await callGroupTool("handin_post", {
               member_id: memberId,
               body,
