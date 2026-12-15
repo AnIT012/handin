@@ -56,11 +56,30 @@ export class HelperRefusal extends Error {}
 /** Any of them can be the helper, or HQ's commander: handin does not lean on one AI. */
 export type DelegateApp = "antigravity" | "codex" | "claude";
 export const DELEGATE_APPS: readonly DelegateApp[] = ["antigravity", "codex", "claude"];
+/**
+ * A background AI is called by its app's plain name, as people say it ("ask Codex"). How it is
+ * told apart from a chat of the same app is the view's dashed circle, not a word in the name
+ * (しょー: "Codex background" read as made by an AI). A name already in the room gets a number.
+ */
 export const HELPER_NAMES: Record<DelegateApp, string> = {
-  antigravity: "Antigravity background",
-  codex: "Codex background",
-  claude: "Claude background",
+  antigravity: "Antigravity",
+  codex: "Codex",
+  claude: "Claude",
 };
+
+/** `base`, or `base 2`, `base 3`... : the first that no member still in the room uses. */
+export function freeMemberName(base: string, taken: Iterable<string>): string {
+  const used = new Set([...taken].map((n) => n.trim().toLowerCase()));
+  if (!used.has(base.toLowerCase())) return base;
+  for (let i = 2; ; i++) if (!used.has(`${base} ${i}`.toLowerCase())) return `${base} ${i}`;
+}
+
+/** Whether a name in `to` means the background AI of this app ("Codex", "codex", "Codex background"). */
+export function namesHelperApp(name: string, app: DelegateApp): boolean {
+  const n = name.trim().toLowerCase();
+  const base = HELPER_NAMES[app].toLowerCase();
+  return n === app || n === base || n === `${base} background`;
+}
 
 export function delegateAppOf(raw: string | null | undefined): DelegateApp {
   return (DELEGATE_APPS as readonly string[]).includes(raw ?? "") ? (raw as DelegateApp) : "antigravity";
@@ -768,10 +787,10 @@ export async function startDelegate(params: {
   checkedChoice(params.model, params.effort);
   const choice = { ...(params.model ? { model: params.model } : {}), ...(params.effort ? { effort: params.effort } : {}) };
   const app = params.app ?? "antigravity";
-  const name = params.name ?? HELPER_NAMES[app];
   // Already seated (its watcher stopped, or a new task for it): take the seat again instead of a second member.
-  const seated = await seatedDelegate(params.code, name);
+  const seated = await seatedDelegate(params.code, params.name ? { name: params.name } : { app });
   if (seated) {
+    const name = seated.name;
     const { roomDir, meta, rec: had } = seated;
     const cwd = params.keepCwd ? had.cwd : params.cwd;
     const rec: DelegateRecord = {
@@ -786,6 +805,8 @@ export async function startDelegate(params: {
     await writeDelegate(roomDir, alive(had.pid) ? rec : { ...rec, pid: await spawnWatcher(params.cliEntry, had.member_id, cwd, logPath) });
     return { name, memberId: had.member_id, code: formatCode(meta.short_code), logPath };
   }
+  // Never a name a chat in the room already has: a join under it would take that chat's seat.
+  const name = params.name ?? freeMemberName(HELPER_NAMES[app], await activeNames(params.code));
   const joined = await callGroupTool(
     "handin_join",
     // A one-task helper joins as such, so its answers do not use up the room's AI turns (see chat.ts).
@@ -832,11 +853,14 @@ async function spawnWatcher(cliEntry: string, memberId: string, cwd: string, log
   return child.pid ?? null;
 }
 
-/** The background member of this name still seated in the room, with its record, if any. */
+/**
+ * The background member still seated in the room, with its record, if any: the one of this name,
+ * or (no name given) the one of this app, whatever it was called (older rooms: "Codex background").
+ */
 async function seatedDelegate(
   code: string,
-  name: string,
-): Promise<{ roomDir: string; meta: GroupRoomMeta; rec: DelegateRecord } | null> {
+  which: { name: string } | { app: DelegateApp },
+): Promise<{ roomDir: string; meta: GroupRoomMeta; rec: DelegateRecord; name: string } | null> {
   let opened: { roomDir: string; meta: GroupRoomMeta };
   try {
     opened = await openGroupRoom(code);
@@ -845,9 +869,23 @@ async function seatedDelegate(
   }
   const { projection } = await loadChat(opened.roomDir, opened.meta);
   for (const m of Object.values(projection.members)) {
-    if (m.left_at !== null || m.name !== name) continue;
+    if (m.left_at !== null) continue;
+    if ("name" in which && m.name !== which.name) continue;
     const rec = await readDelegate(opened.roomDir, m.member_id);
-    if (rec) return { ...opened, rec };
+    if (!rec) continue;
+    if ("app" in which && (rec.role === "hq" || delegateAppOf(rec.app) !== which.app)) continue;
+    return { ...opened, rec, name: m.name };
   }
   return null;
+}
+
+/** Names of the members still in the room (none if it cannot be read: the join then says why). */
+async function activeNames(code: string): Promise<string[]> {
+  try {
+    const { roomDir, meta } = await openGroupRoom(code);
+    const { projection } = await loadChat(roomDir, meta);
+    return Object.values(projection.members).filter((m) => m.left_at === null).map((m) => m.name);
+  } catch {
+    return [];
+  }
 }

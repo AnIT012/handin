@@ -1,4 +1,5 @@
 import { memberReach, type MemberReach } from "./presence.js";
+import { readDelegate } from "./delegate.js";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { type FSWatcher } from "node:fs";
@@ -10,6 +11,7 @@ import { extname, join, sep } from "node:path";
 import {
   activeMembers,
   attachmentDisplayName,
+  ONE_TASK_HELPER_CLIENTS,
   remainingAiTurns,
   type ChatProjection,
 } from "../core/chat.js";
@@ -39,6 +41,8 @@ export interface ViewMember {
   last_activity: number;
   /** How a message reaches it now; the last activity time is only a footnote to this. */
   reach: MemberReach;
+  /** A background AI handin runs (helper, partner, HQ): drawn with a dashed circle. */
+  helper: boolean;
 }
 
 export type FileKind = "image" | "text" | "pdf" | "other";
@@ -76,6 +80,8 @@ export interface ViewMessage {
   files: ViewFile[];
   done: boolean;
   at: number;
+  /** Posted by a background AI handin runs. */
+  helper: boolean;
 }
 
 export interface ViewRoomSummary {
@@ -89,6 +95,8 @@ export interface ViewRoomSummary {
   who: string;
   /** Member names, in join order. */
   names: string[];
+  /** Those of `names` that are background AIs handin runs. */
+  helpers: string[];
   /** The AIs have used up their turns and are waiting for the human. */
   waiting_for_you: boolean;
   /** The project the room belongs to (older rooms: the one most members are in); rooms are grouped by it. */
@@ -105,8 +113,21 @@ export interface ViewRoomDetail {
   status_line: string;
 }
 
+/**
+ * Members that are background AIs handin runs, from what handin itself wrote (their client, or
+ * their runner's record), never from the name: a helper is called just "Codex".
+ */
+async function backgroundIds(roomDir: string, proj: ChatProjection): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const m of Object.values(proj.members)) {
+    if (ONE_TASK_HELPER_CLIENTS.has(m.client) || (await readDelegate(roomDir, m.member_id))) out.add(m.member_id);
+  }
+  return out;
+}
+
 async function memberViews(roomDir: string, proj: ChatProjection, nowMs: number): Promise<ViewMember[]> {
   const out: ViewMember[] = [];
+  const bg = await backgroundIds(roomDir, proj);
   for (const m of activeMembers(proj)) {
     const posts = proj.messages.filter((x) => x.member_id === m.member_id).map((x) => x.at);
     const seen = await readLastSeen(roomDir, m.member_id);
@@ -119,6 +140,7 @@ async function memberViews(roomDir: string, proj: ChatProjection, nowMs: number)
       active: nowMs - last < ACTIVE_WINDOW_MS,
       last_activity: last,
       reach: await memberReach(roomDir, m.member_id, nowMs, m.client),
+      helper: bg.has(m.member_id),
     });
   }
   return out;
@@ -151,6 +173,7 @@ export async function viewRooms(nowMs = Date.now()): Promise<ViewRoomSummary[]> 
         updated_at: r.updated_at,
         who: members.map((m) => (m.project ? `${m.name} · ${m.project}` : m.name)).join(", "),
         names: members.map((m) => m.name),
+        helpers: members.filter((m) => m.helper).map((m) => m.name),
         waiting_for_you: !closed && remainingAiTurns(projection, meta.policy) === 0,
         project: meta.project ?? mostCommon(members.map((m) => m.project)),
       });
@@ -224,6 +247,7 @@ export async function sendRoomFile(res: ServerResponse, code: string, id: string
 export async function viewRoom(code: string, nowMs = Date.now()): Promise<ViewRoomDetail> {
   const { roomDir, meta } = await openGroupRoom(code);
   const { projection } = await loadChat(roomDir, meta);
+  const bg = await backgroundIds(roomDir, projection);
   return {
     code: formatCode(meta.short_code),
     topic: topicOf(meta),
@@ -243,6 +267,7 @@ export async function viewRoom(code: string, nowMs = Date.now()): Promise<ViewRo
       }),
       done: m.done,
       at: m.at,
+      helper: m.member_id !== null && bg.has(m.member_id),
     })),
     ai_replies_left: remainingAiTurns(projection, meta.policy),
     status_line: statusLine(projection, meta),
@@ -897,15 +922,15 @@ export const VIEW_SCRIPT = `
     return h % 5;
   }
   function initial(name) { var s = String(name).trim(); return s ? s.charAt(0).toUpperCase() : "?"; }
-  // "Antigravity" and "Antigravity background" share a letter and a colour; a background helper's
-  // circle is dashed so the two can be told apart in a row of faces.
-  function face(name, extra) {
-    var helper = / background( \\d+)?$/.test(name) ? " helper" : "";
+  // A chat and a background AI of the same app share a name, a letter and a colour; the
+  // background one's circle is dashed. Older rooms named it "Codex background".
+  function face(name, extra, isHelper) {
+    var helper = isHelper || / background( \\d+)?$/.test(name) ? " helper" : "";
     return el("span", "face c" + hue(name.replace(/ background( \\d+)?$/, "")) + helper + (extra ? " " + extra : ""), initial(name));
   }
-  function faces(names, extra) {
+  function faces(names, extra, helpers) {
     var box = el("span", "faces" + (extra ? " " + extra : ""));
-    names.slice(0, 4).forEach(function (n) { box.appendChild(face(n)); });
+    names.slice(0, 4).forEach(function (n) { box.appendChild(face(n, "", (helpers || []).indexOf(n) >= 0)); });
     return box;
   }
 
@@ -964,7 +989,7 @@ export const VIEW_SCRIPT = `
     var row = el("button", "room" + (current === r.code ? " selected" : "") + (r.closed ? " closed" : "") + (r.waiting_for_you ? " wait" : ""));
     row.setAttribute("type", "button");
     row.setAttribute("data-code", r.code);
-    row.appendChild(faces(r.names && r.names.length ? r.names : ["?"], r.closed ? "muted" : ""));
+    row.appendChild(faces(r.names && r.names.length ? r.names : ["?"], r.closed ? "muted" : "", r.helpers));
     var text = el("span", "room-text");
     text.appendChild(el("span", "room-topic", r.topic));
     var sub;
@@ -1015,12 +1040,15 @@ export const VIEW_SCRIPT = `
 
   function renderMembers(room) {
     var head = $("faces");
-    if (head) { head.replaceChildren(); head.appendChild(faces(room.members.map(function (m) { return m.name; }), "big")); }
+    if (head) {
+      head.replaceChildren();
+      head.appendChild(faces(room.members.map(function (m) { return m.name; }), "big", room.members.filter(function (m) { return m.helper; }).map(function (m) { return m.name; })));
+    }
     var list = $("members");
     list.replaceChildren();
     room.members.forEach(function (m) {
       var row = el("div", "member");
-      row.appendChild(face(m.name));
+      row.appendChild(face(m.name, "", m.helper));
       var text = el("span", "member-text");
       text.appendChild(el("span", "member-name", m.name));
       var context = [m.project, m.chat_title].filter(function (x) { return x; }).join(" \\u00b7 ");
@@ -1051,7 +1079,7 @@ export const VIEW_SCRIPT = `
     if (room.messages.length === 0) box.appendChild(el("p", "empty", T.nothing));
     room.messages.forEach(function (m) {
       var item = el("article", "msg" + (m.human ? " human" : ""));
-      item.appendChild(m.human ? el("span", "node me", JA ? "\\u3042" : "Y") : el("span", "node c" + hue(m.from), initial(m.from)));
+      item.appendChild(m.human ? el("span", "node me", JA ? "\\u3042" : "Y") : el("span", "node c" + hue(m.from.replace(/ background( \\d+)?$/, "")) + (m.helper ? " helper" : ""), initial(m.from)));
       var head = el("header", "msg-head");
       head.appendChild(el("span", "msg-from", m.human ? T.you : m.from));
       if (m.human && m.via) head.appendChild(el("span", "msg-via", T.fromChat(m.via)));
@@ -1239,6 +1267,8 @@ header.top-wrap { border-bottom:1px solid var(--line); }
 .msg:first-child::before { top:12px; }
 .node { position:absolute; left:2px; top:2px; width:24px; height:24px; border-radius:50%; color:#fff; font-size:11px; font-weight:700; line-height:24px; text-align:center; box-shadow:0 0 0 4px var(--bg); z-index:1; }
 .node.me { background:var(--me); color:var(--me-text); }
+.node.helper { background:var(--bg) !important; border:2px dashed currentColor; line-height:20px; width:20px; height:20px; }
+.node.helper.c0 { color:var(--c0); } .node.helper.c1 { color:var(--c1); } .node.helper.c2 { color:var(--c2); } .node.helper.c3 { color:var(--c3); } .node.helper.c4 { color:var(--c4); }
 .msg-head { display:flex; align-items:baseline; gap:6px; font-size:14px; min-width:0; }
 .msg-from { font-weight:700; }
 .msg-via, .msg-to { color:var(--sub); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

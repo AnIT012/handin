@@ -498,6 +498,70 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
     prevClose?.();
   };
 
+  /**
+   * A room for one question asked from outside any room (handin_post with helper, no member_id):
+   * the asking chat takes a seat in it, so an answer that comes late still reaches it with the
+   * user's next message. Kept in the room list (topic "[ask] ...") as a record, closed once answered.
+   */
+  async function openAskRoom(name: string | undefined, question: string): Promise<string> {
+    const nowMs = Date.now();
+    const asker = normalizeMemberName(name ?? "") || "Chat";
+    const { roomDir, meta } = await createGroupRoom({
+      name: `${asker} asks`,
+      topic: `[ask] ${question.replace(/\s+/g, " ").trim().slice(0, 50)}`,
+      workspaceDir: null,
+      humanLabel: null,
+      project: projectFromCwd(process.cwd()),
+      nowMs,
+    });
+    const problem = memberNameProblem(asker, meta.human_label);
+    const memberId = makeMemberId(meta.short_code, nowMs);
+    const projection = await appendChatEvent(roomDir, meta, {
+      kind: "member_joined",
+      event_id: makeId("evt", nowMs),
+      at: nowMs,
+      member_id: memberId,
+      name: problem ? "Chat" : asker,
+      client: (problem ? "chat" : asker).toLowerCase(),
+      chat_ref: null,
+      project: projectFromCwd(process.cwd()),
+      chat_title: "asked once",
+    });
+    await writeCursor(roomDir, memberId, projection.messages[projection.messages.length - 1]?.seq ?? 0, nowMs);
+    startChannelPush(roomDir, meta, memberId, projection.messages);
+    await recordPendingSeat({ member_id: memberId, client: projection.members[memberId]!.client, cwd: process.cwd(), at: nowMs }).catch(() => undefined);
+    return memberId;
+  }
+
+  /** The answer to a question asked once, as the result; the room is closed once it has come. */
+  async function askOnceResult(roomDir: string, meta: GroupRoomMeta, memberId: string, helper: string, unread: ChatMessage[]) {
+    const said = unread.filter((m) => m.from === helper);
+    if (said.length === 0) {
+      return okJson({
+        ok: true,
+        status: "still_thinking",
+        member_id: memberId,
+        display: `${helper} is still working on it.`,
+        say_to_user: `${helper} is still working on it. Its answer will come with your next message.`,
+        instruction: "Tell the user this in one line in their language. Do not mention rooms or codes. Its answer arrives with the user's next message, or read it with handin_read and this member_id.",
+      });
+    }
+    const answer = said.map((m) => m.body).join("\n\n");
+    const nowMs = Date.now();
+    await appendChatEvent(roomDir, meta, { kind: "room_closed", event_id: makeId("evt", nowMs), at: nowMs, member_id: memberId, reason: "answered" });
+    await appendChatEvent(roomDir, meta, { kind: "member_left", event_id: makeId("evt", nowMs + 1), at: nowMs, member_id: memberId, reason: null });
+    watchers.get(memberId)?.close();
+    watchers.delete(memberId);
+    return okJson({
+      ok: true,
+      status: "answered",
+      from: helper,
+      answer,
+      display: `**${helper}**\n${answer}`,
+      instruction: `Pass this on to the user in their language as what ${helper} said ("${helper} says ..."), in your own words, with your own view if you have one. Do not mention rooms or codes.`,
+    });
+  }
+
   // 1. handin_join
   server.tool(
     "handin_join",
@@ -731,9 +795,11 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
   server.tool(
     "handin_post",
     "Say something in your room. Show the user what you are sending first. `to` names who should answer (default: everyone). When the user tells you something for the room, pass their words with author=\"human\". Files are shared only after a secret check. Returns new messages in `display`; with wait_reply_ms it then waits for the next message for you. " +
-      "When the user asks you to have another AI do something with you (\"do this with Antigravity\", \"ask Codex\", \"have Claude check\", \"you two handle it\"), set helper: a background AI of that app joins the room for this one task, answers here, reads the project but does not edit files, and leaves when done.",
+      "When the user asks you to have another AI do something with you (\"do this with Antigravity\", \"ask Codex\", \"have Claude check\", \"you two handle it\"), set helper: a background AI of that app joins the room for this one task, answers here, reads the project but does not edit files, and leaves when done. " +
+      "Not in a room? Leave out member_id: the question is asked once, out of sight, and the answer comes back in this result.",
     {
-      member_id: z.string().min(1).describe("Your member_id from handin_join"),
+      member_id: z.string().min(1).optional().describe("Your member_id from handin_join. Leave out (with helper) to just ask once"),
+      name: z.string().min(1).optional().describe("Without member_id: your name, e.g. Claude"),
       body: z.string().describe("The message, in full"),
       to: z.array(z.string()).optional().describe("Names of who should answer, or [\"all\"] (default all). \"human\" means the user"),
       author: z.enum(["ai", "human"]).optional().describe("\"human\" when passing on the user's own words (default \"ai\")"),
@@ -747,17 +813,39 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
       model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,63}$/).optional().describe("With helper, only when the user names one: the model it should use"),
       effort: z.enum(["low", "medium", "high", "xhigh"]).optional().describe("With helper, only when the user asks: how hard it should think"),
     },
-    async (args) => {
+    async (input) => {
       try {
+        // Asked once, with no room of its own: one is opened out of sight for this question only.
+        let askOnce = false;
+        if (!input.member_id) {
+          if (!input.helper) {
+            return errJson("NO_ROOM", "Call handin_join first, or set helper to ask another AI once.", {
+              display: "Not sent. Not in a room yet.",
+            });
+          }
+          if (input.attachments?.length) {
+            return errJson("NO_ROOM", "Files can be shared only in a room: call handin_join first.", { display: "Not sent. Files need a room." });
+          }
+          const scan = scanForSecrets({ texts: [{ location: "message.body", content: input.body }] });
+          if (!scan.clean) throw new SecretGuardError(scan.findings);
+          input = { ...input, member_id: await openAskRoom(input.name, input.body), wait_reply_ms: input.wait_reply_ms ?? MAX_WAIT_MS };
+          askOnce = true;
+        }
+        let args = input as typeof input & { member_id: string };
         let helperNote: string | null = null;
+        let helperName: string | null = null;
         if (args.helper) {
+          // "Codex" in `to` means the one being brought in: it is not in the room yet, so it is added once seated.
+          const { namesHelperApp } = await import("../cli/delegate.js");
+          const app = args.helper;
+          const toRest = (args.to ?? []).filter((t) => !namesHelperApp(t, app));
           // The message must pass every check (secrets, closed room, turn limit) before anything starts.
           const { projection: p0, meta: m0, member: me0 } = await roomForMember(args.member_id);
           const t0 = Date.now();
           const check = planPostMessage(p0, m0.policy, {
             member_id: args.member_id,
             author: args.author ?? "ai",
-            to: args.to,
+            to: toRest.length > 0 ? toRest : undefined,
             body: args.body,
             attachments: [],
             done: args.done ?? false,
@@ -792,8 +880,11 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
             }
             throw e;
           }
-          helperNote = `${started.name} joined for this and is reading the project now; its answer usually comes in under a minute, here in the room.`;
-          args = { ...args, to: [...new Set([...(args.to ?? []).filter((t) => t !== "all"), started.name])] };
+          helperName = started.name;
+          helperNote = askOnce
+            ? null
+            : `${started.name} joined for this and is reading the project now; its answer usually comes in under a minute, here in the room.`;
+          args = { ...args, to: [...new Set([...toRest.filter((t) => t !== "all"), started.name])] };
         }
         const { roomDir, meta, projection, member } = await roomForMember(args.member_id);
         const nowMs = Date.now();
@@ -845,6 +936,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
         const laterNote = later.length
           ? `${later.join(", ")} will see this when you next type in ${one ? "that chat" : "those chats"}; ${one ? "it does" : "they do"} not read the room by ${one ? "itself" : "themselves"}.`
           : null;
+        if (askOnce && helperName) return await askOnceResult(roomDir, meta, args.member_id, helperName, res.unread);
         const notes = [helperNote, laterNote].filter((x): x is string => !!x);
         const status = res.projection.closed
           ? "room_closed"

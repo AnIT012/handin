@@ -183,7 +183,7 @@ describe("handin delegate (background partner)", () => {
     try {
       const sent = await claude("handin_post", { member_id: a["member_id"], body: "you two: check fix.diff", helper: "antigravity" });
       expect(sent["ok"]).toBe(true);
-      expect(sent["members"]).toContain("Antigravity background");
+      expect(sent["members"]).toContain("Antigravity");
     } finally {
       delete process.env["HANDIN_CLI_ENTRY"];
     }
@@ -191,9 +191,9 @@ describe("handin delegate (background partner)", () => {
       const r = await openGroupRoom(a["code"]);
       return { roomDir: r.roomDir, projection: (await import("../src/store/chat-store.js")).loadChat(r.roomDir) };
     })();
-    const helper = Object.values((await projection).projection.members).find((m) => m.name === "Antigravity background")!;
+    const helper = Object.values((await projection).projection.members).find((m) => m.name === "Antigravity")!;
     const msg = (await projection).projection.messages.find((m) => m.body === "you two: check fix.diff")!;
-    expect(msg.to).toEqual(["Antigravity background"]);
+    expect(msg.to).toEqual(["Antigravity"]);
     expect((await readDelegate(roomDir, helper.member_id))?.task).toContain("you two: check fix.diff");
 
     expect((await readDelegate(roomDir, helper.member_id))?.mode).toBe("plan");
@@ -402,7 +402,7 @@ console.log(JSON.stringify({ type: "result", is_error: false, result: "answer to
     }
     const { roomDir, meta } = await openGroupRoom(a["code"]);
     const { loadChat } = await import("../src/store/chat-store.js");
-    const helper = Object.values((await loadChat(roomDir, meta)).projection.members).find((m) => m.name === "Antigravity background")!;
+    const helper = Object.values((await loadChat(roomDir, meta)).projection.members).find((m) => m.name === "Antigravity")!;
     const agy = fakeAgy(["[DONE] handin"]);
     const running = runDelegate({ memberId: helper.member_id, runAgy: agy.run, pollMs: 30 });
     expect(await running).toBe("finished");
@@ -454,7 +454,7 @@ else console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_m
     expect(sent["say_to_user"]).toMatch(/joined for this.*under a minute/);
     const { roomDir, meta } = await openGroupRoom(a["code"]);
     const { loadChat } = await import("../src/store/chat-store.js");
-    const helper = Object.values((await loadChat(roomDir, meta)).projection.members).find((m) => m.name === "Antigravity background")!;
+    const helper = Object.values((await loadChat(roomDir, meta)).projection.members).find((m) => m.name === "Antigravity")!;
     expect(helper.client).toBe("antigravity-helper");
     expect(await readDelegate(roomDir, helper.member_id)).toMatchObject({ model: "gemini-9-pro", effort: "xhigh" });
     const agy = fakeAgy(["done here"]);
@@ -496,22 +496,22 @@ else console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_m
     const entry = join(home, "noop.js");
     await writeTextFile(entry, "", "utf8");
     const h = await startDelegate({ code: a["code"], task: "check it", cwd: home, cliEntry: entry, app: "codex", disposable: true });
-    expect(h.name).toBe("Codex background");
+    expect(h.name).toBe("Codex");
     const { roomDir } = await openGroupRoom(a["code"]);
     expect(await readDelegate(roomDir, h.memberId)).toMatchObject({ app: "codex", disposable: true });
-    await claude("handin_post", { member_id: a["member_id"], body: "check it", to: ["Codex background"] });
+    await claude("handin_post", { member_id: a["member_id"], body: "check it", to: ["Codex"] });
     const agy = fakeAgy(["[DONE] it is fine"]);
     expect(await runDelegate({ memberId: h.memberId, runAgy: agy.run, pollMs: 30 })).toBe("finished");
     // Codex reads through its shell (read-only sandbox): it is not told to avoid commands.
     expect(agy.calls[0]!.prompt).toContain("read-only shell commands");
     expect(agy.calls[0]!.prompt).not.toContain("Never run commands");
     const after = await claude("handin_read", { member_id: a["member_id"] });
-    expect(after["members"]).not.toContain("Codex background");
+    expect(after["members"]).not.toContain("Codex");
 
     // Never asked anything: it leaves after the quiet while instead of waiting for half an hour.
-    const h2 = await startDelegate({ code: a["code"], task: "maybe later", cwd: home, cliEntry: entry, name: "Codex background 2", app: "codex", disposable: true });
+    const h2 = await startDelegate({ code: a["code"], task: "maybe later", cwd: home, cliEntry: entry, name: "Codex 2", app: "codex", disposable: true });
     expect(await runDelegate({ memberId: h2.memberId, runAgy: fakeAgy([]).run, pollMs: 20, idleMs: 200 })).toBe("finished");
-    expect((await claude("handin_read", { member_id: a["member_id"] }))["members"]).not.toContain("Codex background 2");
+    expect((await claude("handin_read", { member_id: a["member_id"] }))["members"]).not.toContain("Codex 2");
   });
 
   it("takes its seat again when started a second time, instead of a second member or an error", async () => {
