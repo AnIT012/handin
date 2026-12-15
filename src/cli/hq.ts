@@ -6,7 +6,7 @@ import { countChatEvents, formatCode, listRooms, loadChat, openGroupRoom, readCu
 import { unreadFor } from "../core/chat.js";
 import { atomicWriteFile } from "../store/folder-store.js";
 import { callGroupTool } from "./group-cli.js";
-import { runDelegate, writeDelegate, type RunAgy } from "./delegate.js";
+import { runDelegate, writeDelegate, type RunAgy, type DelegateApp } from "./delegate.js";
 
 /**
  * HQ: one room where the user, from their phone through Duet, talks to a commander that knows
@@ -22,6 +22,8 @@ import { runDelegate, writeDelegate, type RunAgy } from "./delegate.js";
 
 export const DUET_NAME = "Duet";
 export const COMMANDER_NAME = "Antigravity HQ";
+/** The commander's name for each app that can be it. */
+export const COMMANDER_NAMES: Record<DelegateApp, string> = { antigravity: COMMANDER_NAME, codex: "Codex HQ" };
 /** HQ's name in the other rooms, where it passes work on and hears back. */
 export const HQ_NAME = "HQ";
 /** In HQ, who brings back what the other rooms answered. */
@@ -37,6 +39,8 @@ export interface HqRecord {
   created_at: number;
   /** The `hq-run` watcher's process, so starting HQ again never runs two. */
   pid?: number | null;
+  /** The commander's name in the room (records made before other apps could lead: "Antigravity HQ"). */
+  commander_name?: string;
   /** HQ's seat in each other room it has handed work to. */
   seats?: Record<string, string>;
   /** HQ room messages already scanned for `@#CODE` lines. */
@@ -90,7 +94,7 @@ export function skipInboxFile(name: string, size: number, ageMs: number): boolea
   return ageMs < SETTLE_MS;
 }
 
-export function duetGuide(code: string): string {
+export function duetGuide(code: string, commander: string = COMMANDER_NAME): string {
   return [
     `# handin HQ ${code}: Duet の窓口`,
     "",
@@ -102,7 +106,7 @@ export function duetGuide(code: string): string {
     "",
     "## 話す",
     "- `inbox/` に新しい `.md` ファイルを1つ作ります。名前は何でもかまいません（例：`20261215-1930_duet.md`）。中身がそのまま部屋への発言になり、しょーの言葉として扱われます。",
-    `- 部屋には PC 側の司令塔「${COMMANDER_NAME}」がいて、PC 上のほかの部屋で何が進んでいるかを知っています。返事は ${COMMANDER_NAME} が部屋に書き、次の書き出しで STATE.md に出ます。`,
+    `- 部屋には PC 側の司令塔「${commander}」がいて、PC 上のほかの部屋で何が進んでいるかを知っています。返事は ${commander} が部屋に書き、次の書き出しで STATE.md に出ます。`,
     "- 置いたファイルは、PC が取り込むと `inbox/done/` に移ります。パスワードや鍵らしき物が入っていると取り込まれず `inbox/rejected/` に移り、部屋にファイル名だけが残ります。",
     "- 既にあるファイルは書き換えないでください（新しいファイルを足すだけ）。",
     "",
@@ -157,13 +161,15 @@ export async function setupHq(params: {
   dir: string;
   cwd: string;
   topic?: string | undefined;
+  /** Which app is the commander (Antigravity by default). */
+  app?: DelegateApp | undefined;
 }): Promise<HqRecord & { roomDir: string; resumed: boolean }> {
   // Started again on the same folder (after a restart): the same room, never a second one.
   const existing = await findHq(params.dir);
   if (existing) {
     await mkdir(join(params.dir, "inbox", "done"), { recursive: true });
     await mkdir(join(params.dir, "inbox", "rejected"), { recursive: true });
-    await writeFile(join(params.dir, "DUET.md"), duetGuide(existing.code), "utf8");
+    await writeFile(join(params.dir, "DUET.md"), duetGuide(existing.code, existing.commander_name ?? COMMANDER_NAME), "utf8");
     return { ...existing, resumed: true };
   }
   const duet = await callGroupTool("handin_join", {
@@ -174,10 +180,12 @@ export async function setupHq(params: {
   });
   if (!duet.ok) throw new Error(String(duet.json["say_to_user"] ?? duet.json["message"] ?? "could not make the HQ room"));
   const code = String(duet.json["code"]);
+  const app = params.app ?? "antigravity";
+  const commander = COMMANDER_NAMES[app];
   const cmd = await callGroupTool("handin_join", {
     code,
-    name: COMMANDER_NAME,
-    client: "antigravity-cli",
+    name: commander,
+    client: app === "codex" ? "codex-cli" : "antigravity-cli",
     chat_title: "HQ commander (background)",
   });
   if (!cmd.ok) throw new Error(String(cmd.json["say_to_user"] ?? cmd.json["message"] ?? "could not seat the commander"));
@@ -187,12 +195,13 @@ export async function setupHq(params: {
     dir: params.dir,
     duet_member_id: String(duet.json["member_id"]),
     commander_member_id: String(cmd.json["member_id"]),
+    commander_name: commander,
     created_at: Date.now(),
   };
   await writeHq(roomDir, rec);
   await writeDelegate(roomDir, {
     member_id: rec.commander_member_id,
-    name: COMMANDER_NAME,
+    name: commander,
     task: "Answer the user (who writes through Duet) about the work in the rooms on this PC.",
     cwd: params.cwd,
     mode: "plan",
@@ -200,10 +209,11 @@ export async function setupHq(params: {
     started_at: Date.now(),
     pid: null,
     role: "hq",
+    app,
   });
   await mkdir(join(params.dir, "inbox", "done"), { recursive: true });
   await mkdir(join(params.dir, "inbox", "rejected"), { recursive: true });
-  await writeFile(join(params.dir, "DUET.md"), duetGuide(code), "utf8");
+  await writeFile(join(params.dir, "DUET.md"), duetGuide(code, commander), "utf8");
   await syncHqOnce(roomDir, rec);
   return { ...rec, roomDir, resumed: false };
 }
@@ -265,7 +275,7 @@ export async function ingestInbox(roomDir: string, rec: HqRecord, nowMs = Date.n
       member_id: rec.duet_member_id,
       body,
       author: "human",
-      to: [COMMANDER_NAME],
+      to: [rec.commander_name ?? COMMANDER_NAME],
     });
     if (!res.ok && res.json["code"] === "SECRET_GUARD_BLOCKED") {
       // Never retried, and only its name reaches the room.

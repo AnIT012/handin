@@ -379,6 +379,9 @@ export async function runHookWait(params: {
   const stop = stopOutput(client);
   try {
     if (process.env["HANDIN_HOOK"]?.trim().toLowerCase() === "off") return stop;
+    // Grok Build also runs Claude Code's hooks, but cannot be kept going or handed room text:
+    // never let it take a Claude Code chat's seat or hold it.
+    if (process.env["GROK_HOOK_EVENT"]) return stop;
     const input = parseHookInput(params.stdinText);
     if (mustStopAtOnce(client, input)) return stop;
     const events = await chatTranscript(client, input);

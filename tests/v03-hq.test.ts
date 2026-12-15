@@ -179,6 +179,18 @@ describe("handin hq (Duet's window in Dropbox)", () => {
     expect(await running).toMatch(/commander stopped: gone/);
   });
 
+  it("can have Codex as its commander instead of Antigravity", async () => {
+    const hq = await setupHq({ dir: box, cwd: home, app: "codex" });
+    expect(hq.commander_name).toBe("Codex HQ");
+    expect(await readFile(join(box, "DUET.md"), "utf8")).toContain("Codex HQ");
+    const { readDelegate } = await import("../src/cli/delegate.js");
+    expect(await readDelegate(hq.roomDir, hq.commander_member_id)).toMatchObject({ app: "codex", role: "hq", name: "Codex HQ" });
+    await duetWrites("q.md", "what is going on?");
+    await syncHqOnce(hq.roomDir, hq);
+    const said = (await roomMessages(hq.code)).filter((m) => m["author"] === "human");
+    expect(said[0]!["to"]).toEqual(["Codex HQ"]);
+  });
+
   it("takes up the same HQ again when started twice on one folder, instead of a second room", async () => {
     const first = await setupHq({ dir: box, cwd: home });
     await duetWrites("a.md", "hello");

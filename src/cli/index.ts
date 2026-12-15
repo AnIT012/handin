@@ -33,8 +33,8 @@ import {
 } from "./clients.js";
 import { defaultMaxWaitMs, HOOK_CLIENTS, readAllStdin, runHookWait, type HookClient } from "./hook-wait.js";
 import { runHookPrompt } from "./hook-prompt.js";
-import { agyRunner, readDelegate, runDelegate, runnerFor, startDelegate } from "./delegate.js";
-import { processAlive, runHq, setupHq } from "./hq.js";
+import { readDelegate, runDelegate, runnerFor, startDelegate } from "./delegate.js";
+import { processAlive, readHq, runHq, setupHq } from "./hq.js";
 import { callGroupTool, renderToolResult, runClaude, watchRooms } from "./group-cli.js";
 import { openInBrowser, startViewServer } from "./view-server.js";
 import { networkInterfaces } from "node:os";
@@ -332,11 +332,16 @@ async function cmdDelegateRun(parsed: ParsedArgs): Promise<void> {
 async function cmdHq(parsed: ParsedArgs): Promise<void> {
   const dir = strFlag(parsed, "dir");
   if (!dir) {
-    console.error('Usage: handin hq --dir <folder Duet can reach, e.g. in Dropbox> [--topic "<what it is for>"] [--cwd <project folder>]');
+    console.error('Usage: handin hq --dir <folder Duet can reach, e.g. in Dropbox> [--app antigravity|codex] [--topic "<what it is for>"] [--cwd <project folder>]');
     process.exitCode = 1;
     return;
   }
-  const rec = await setupHq({ dir: resolve(dir), cwd: resolve(strFlag(parsed, "cwd") ?? process.cwd()), topic: strFlag(parsed, "topic") });
+  const rec = await setupHq({
+    dir: resolve(dir),
+    cwd: resolve(strFlag(parsed, "cwd") ?? process.cwd()),
+    topic: strFlag(parsed, "topic"),
+    app: strFlag(parsed, "app") === "codex" ? "codex" : "antigravity",
+  });
   if (rec.resumed && processAlive(rec.pid)) {
     console.log(`HQ room ${rec.code} is already running for ${rec.dir}.`);
     return;
@@ -357,7 +362,11 @@ async function cmdHq(parsed: ParsedArgs): Promise<void> {
 async function cmdHqRun(parsed: ParsedArgs): Promise<void> {
   const code = strFlag(parsed, "code");
   if (!code) return;
-  const why = await runHq({ code, runAgy: agyRunner(strFlag(parsed, "agy") ?? "agy") });
+  // The commander's own app answers (Antigravity, or Codex with `handin hq --app codex`).
+  const { roomDir } = await openGroupRoom(code);
+  const hq = await readHq(roomDir);
+  const commander = hq ? await readDelegate(roomDir, hq.commander_member_id) : null;
+  const why = await runHq({ code, runAgy: await runnerFor(commander?.app, strFlag(parsed, "agy") ?? "agy") });
   console.log(`${new Date().toISOString()} stopped: ${why}`);
 }
 

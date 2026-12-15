@@ -97,6 +97,7 @@ export async function runHookPrompt(params: { client: HookClient; stdinText: str
   const none = emptyPromptOutput(client);
   try {
     if (process.env["HANDIN_HOOK"]?.trim().toLowerCase() === "off") return none;
+    if (process.env["GROK_HOOK_EVENT"]) return none; // Grok Build running Claude Code's hooks: see hook-wait
     const input = parseHookInput(params.stdinText);
     if (!chatKeyOf(client, input) || isLaterStep(client, input)) return none;
     const events = await chatTranscript(client, input);

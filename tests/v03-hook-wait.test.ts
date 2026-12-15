@@ -559,6 +559,20 @@ describe("handin hook-wait", () => {
     expect(out["reason"]).toContain(c["member_id"]);
   });
 
+  it("lets Grok Build, which also runs Claude Code's hooks, go at once without taking a seat", async () => {
+    const { anti, b } = await twoChats();
+    // A question for the Claude Code chat, whose seat is still unclaimed: Grok must not take it.
+    await anti("handin_post", { member_id: b["member_id"], body: "Claude, are you there?", to: ["Claude"] });
+    process.env["GROK_HOOK_EVENT"] = "Stop";
+    try {
+      const started = Date.now();
+      expect(await runHookWait({ client: "claude-code", stdinText: JSON.stringify({ sessionId: "grok-1", hookEventName: "Stop" }), maxWaitMs: 3000, pollMs: 50 })).toBe("");
+      expect(Date.now() - started).toBeLessThan(1000);
+    } finally {
+      delete process.env["GROK_HOOK_EVENT"];
+    }
+  });
+
   it("never holds back an Antigravity chat the user stopped", async () => {
     await twoChats();
     const out = await runHookWait({
