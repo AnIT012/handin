@@ -374,9 +374,10 @@ export function claudeRunner(claudePath: string, timeoutS = 600, pre: string[] =
   return ({ prompt, conversationId, cwd, model, effort }) =>
     new Promise<AgyTurn>((resolve, reject) => {
       const choice = checkedChoice(model, effort);
-      // Named as well, not only left to --restricted: no writing, no commands, no web (flags checked live: accepted).
+      // Named as well, not only left to --restricted: no settings files of any source (so no project
+      // hooks or permissions), no writing, no commands, no web. Flags checked live: accepted.
       const deny = ["Bash", "PowerShell", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch"];
-      const args = [...pre, "-p", "--output-format", "json", "--restricted", "--strict-mcp-config", "--permission-mode", "plan", "--disallowedTools", ...deny];
+      const args = [...pre, "-p", "--output-format", "json", "--restricted", "--strict-mcp-config", "--permission-mode", "plan", "--setting-sources", "", "--disallowedTools", ...deny];
       if (choice.model) args.push("--model", choice.model);
       if (choice.effort) args.push("--effort", choice.effort);
       if (conversationId) args.push("--resume", conversationId);

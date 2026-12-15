@@ -351,6 +351,7 @@ console.log(JSON.stringify({ type: "result", is_error: false, result: "answer to
     for (const c of calls) {
       expect(c.args).toEqual(expect.arrayContaining(["-p", "--restricted", "--strict-mcp-config", "--permission-mode", "plan"]));
       expect(c.args).toEqual(expect.arrayContaining(["--disallowedTools", "Bash", "PowerShell", "Write", "Edit", "WebFetch"]));
+      expect(c.args[c.args.indexOf("--setting-sources") + 1]).toBe("");
       expect(c.hook).toBe("off"); // handin's own hooks never run inside the helper
     }
     expect(calls[0]!.args).toEqual(expect.arrayContaining(["--model", "opus-x", "--effort", "low"]));
