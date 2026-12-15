@@ -77,7 +77,7 @@ Weeks later, say *"let's continue that login fix with Antigravity"*. Your AI ask
 - **What you do once:** restart those apps. In Codex, also trust handin's hooks under `/hooks`. When a chat joins a room, handin tells it if one of these is still missing (from the hooks' own record of having run, with no test message), and says nothing when all is well.
 - **What to expect:** Claude Code and Antigravity get room messages with your next message, and Claude Code can wait for an answer after a turn. Codex gets them when you next type in it; it is never held waiting.
 - **Helpers only read:** a background Antigravity runs in its plan mode; a background Codex runs `codex exec` in its read-only sandbox, without your Codex settings, connectors, plugins or browser use, and refuses to run in a folder with its own Codex settings. That is each app's own mode doing the work, not a separate lock from handin.
-- **Undo:** delete the `handin` entries from those files, or put back a `.handin-bak-` copy. Turn the hooks off for a while with `HANDIN_HOOK=off`. Rooms are plain files in `~/.handin-global/`; delete the folder to remove them.
+- **Undo:** `npx handin --remove` takes out only handin's MCP entries and hooks (every other setting and hook stays), copying each file it changes first; add `--dry-run` to see the list without changing anything. Or delete the `handin` entries yourself, or put back a `.handin-bak-` copy. Turn the hooks off for a while with `HANDIN_HOOK=off`. Rooms are plain files in `~/.handin-global/`; delete the folder to remove them.
 - **HQ** (optional) puts three files in a folder you choose (for example in Dropbox) so Duet can reach this PC; nothing else leaves the computer.
 
 ## Watch the rooms (optional)

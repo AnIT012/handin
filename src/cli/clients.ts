@@ -415,3 +415,104 @@ export async function wireStopHook(
   await rename(tmp, configPath);
   return { client, configPath, backupPath };
 }
+
+// ---------------------------------------------------------------------------
+// Undo: `npx handin --remove` takes out only what setup added, copying each file first.
+
+export interface RemoveResult {
+  configPath: string;
+  backupPath: string | null;
+  /** False when the file had nothing of handin's (then it is not touched at all). */
+  changed: boolean;
+}
+
+async function rewriteIfChanged(
+  configPath: string,
+  change: (raw: string) => string | null,
+  options: { dryRun?: boolean; nowMs?: number },
+): Promise<RemoveResult> {
+  if (!(await exists(configPath))) return { configPath, backupPath: null, changed: false };
+  const raw = await readFile(configPath, "utf8");
+  const next = change(raw);
+  if (next === null) return { configPath, backupPath: null, changed: false };
+  if (options.dryRun) return { configPath, backupPath: null, changed: true };
+  const nowMs = options.nowMs ?? Date.now();
+  const backupPath = `${configPath}.handin-bak-${nowMs}`;
+  await copyFile(configPath, backupPath);
+  const tmp = `${configPath}.${process.pid}.${nowMs}.tmp`;
+  await writeFile(tmp, next, "utf8");
+  await rename(tmp, configPath);
+  return { configPath, backupPath, changed: true };
+}
+
+/** The TOML text without the [mcp_servers.handin] section (up to the next header). */
+export function withoutCodexHandin(existing: string): string {
+  const out: string[] = [];
+  let skipping = false;
+  for (const line of existing.split(/\r?\n/)) {
+    const t = line.trim();
+    if (t === "[mcp_servers.handin]" || /^\[mcp_servers\.handin\./.test(t)) {
+      skipping = true;
+      continue;
+    }
+    if (skipping && /^\[/.test(t)) skipping = false;
+    if (!skipping) out.push(line);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\n*$/, "\n");
+}
+
+/** Takes handin out of one app's MCP settings (and its older settings files). */
+export async function unwireClientConfig(client: DetectedClient, options: { dryRun?: boolean; nowMs?: number } = {}): Promise<RemoveResult[]> {
+  const change = (raw: string): string | null => {
+    if (client.format !== "json") return /^\s*\[mcp_servers\.handin\]/m.test(raw) ? withoutCodexHandin(raw) : null;
+    if (!raw.trim()) return null;
+    const doc = JSON.parse(raw) as Record<string, unknown>;
+    const servers = doc["mcpServers"];
+    if (!servers || typeof servers !== "object" || !("handin" in (servers as object))) return null;
+    const rest = { ...(servers as Record<string, unknown>) };
+    delete rest["handin"];
+    return JSON.stringify({ ...doc, mcpServers: rest }, null, 2) + "\n";
+  };
+  const out = [await rewriteIfChanged(client.configPath, change, options)];
+  for (const p of client.alsoConfigPaths ?? []) out.push(await rewriteIfChanged(p, change, options));
+  return out;
+}
+
+/** The hooks document without handin's hooks; every other hook is kept as it is. */
+export function withoutOurHooks(doc: Record<string, unknown>, client: HookClientId): Record<string, unknown> {
+  if (client === "antigravity") {
+    const next = { ...doc };
+    delete next[ANTIGRAVITY_HOOK_NAME];
+    return next;
+  }
+  const hooks = doc["hooks"] && typeof doc["hooks"] === "object" ? { ...(doc["hooks"] as Record<string, unknown>) } : null;
+  if (!hooks) return doc;
+  const ours = (c: unknown) => isOurHookCommand(c, client) || isOurPromptCommand(c, client);
+  for (const event of ["Stop", "UserPromptSubmit"]) {
+    if (!Array.isArray(hooks[event])) continue;
+    const kept = (hooks[event] as Array<Record<string, unknown>>)
+      .map((group) => {
+        const inner = Array.isArray(group["hooks"]) ? (group["hooks"] as Array<Record<string, unknown>>) : null;
+        return inner ? { ...group, hooks: inner.filter((h) => !ours(h["command"])) } : group;
+      })
+      .filter((group) => !Array.isArray(group["hooks"]) || (group["hooks"] as unknown[]).length > 0);
+    if (kept.length) hooks[event] = kept;
+    else delete hooks[event];
+  }
+  const next: Record<string, unknown> = { ...doc, hooks };
+  if (Object.keys(hooks).length === 0) delete next["hooks"];
+  return next;
+}
+
+export async function removeHooks(client: HookClientId, options: { home?: string; dryRun?: boolean; nowMs?: number } = {}): Promise<RemoveResult> {
+  return rewriteIfChanged(
+    hookConfigPath(client, options.home ?? homedir()),
+    (raw) => {
+      if (!raw.trim()) return null;
+      const doc = JSON.parse(raw) as Record<string, unknown>;
+      const next = withoutOurHooks(doc, client);
+      return JSON.stringify(next) === JSON.stringify(doc) ? null : JSON.stringify(next, null, 2) + "\n";
+    },
+    options,
+  );
+}

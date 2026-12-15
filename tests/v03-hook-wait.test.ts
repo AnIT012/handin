@@ -679,6 +679,44 @@ describe("wiring the Stop hook", () => {
     expect(twice["model"]).toBe("x");
   });
 
+  it("takes out only what setup added (npx handin --remove), copying each file first", async () => {
+    const fakeHome = await mkdtemp(join(tmpdir(), "handin-remove-"));
+    const { removeHooks, unwireClientConfig } = await import("../src/cli/clients.js");
+    const savedCodexHome = process.env["CODEX_HOME"];
+    delete process.env["CODEX_HOME"];
+    try {
+      const theirHook = { hooks: [{ type: "command", command: "my-own-linter" }] };
+      await mkdir(join(fakeHome, ".claude"), { recursive: true });
+      await writeFile(join(fakeHome, ".claude", "settings.json"), JSON.stringify({ model: "x", hooks: { Stop: [theirHook] } }), "utf8");
+      await writeFile(join(fakeHome, ".claude.json"), JSON.stringify({ mcpServers: { other: { command: "o" } } }), "utf8");
+      await mkdir(join(fakeHome, ".codex"), { recursive: true });
+      await writeFile(join(fakeHome, ".codex", "config.toml"), 'model = "m"\n\n[mcp_servers.other]\ncommand = "o"\n', "utf8");
+      const clients = (await detectClients(fakeHome)).filter((c) => c.id === "claude-code" || c.id === "codex");
+      for (const c of clients) await wireClientConfig(c, { command: "node", args: ["/x/cli.js", "mcp"] });
+      for (const id of ["claude-code", "codex"] as const) await wireStopHook(id, hookCommand("node", "/x/cli.js", id), { home: fakeHome, stop: true });
+
+      const results = [];
+      for (const c of clients) results.push(...(await unwireClientConfig(c)));
+      for (const id of ["claude-code", "codex", "antigravity"] as const) results.push(await removeHooks(id, { home: fakeHome }));
+      expect(results.filter((r) => r.changed).length).toBe(4); // two MCP entries, two hook files; no Antigravity file was there
+      for (const r of results.filter((r) => r.changed)) expect(await readFile(r.backupPath!, "utf8")).toMatch(/handin|hook-wait/); // the copy holds what was there
+
+      const settings = JSON.parse(await readFile(join(fakeHome, ".claude", "settings.json"), "utf8")) as Json;
+      expect(settings).toEqual({ model: "x", hooks: { Stop: [theirHook] } });
+      expect(JSON.parse(await readFile(join(fakeHome, ".claude.json"), "utf8"))).toEqual({ mcpServers: { other: { command: "o" } } });
+      const toml = await readFile(join(fakeHome, ".codex", "config.toml"), "utf8");
+      expect(toml).not.toContain("handin");
+      expect(toml).toContain("[mcp_servers.other]");
+      expect(await readFile(join(fakeHome, ".codex", "hooks.json"), "utf8")).not.toContain("hook-");
+      // A second run finds nothing and touches nothing.
+      for (const c of clients) for (const r of await unwireClientConfig(c)) expect(r.changed).toBe(false);
+      expect((await removeHooks("claude-code", { home: fakeHome })).changed).toBe(false);
+    } finally {
+      if (savedCodexHome !== undefined) process.env["CODEX_HOME"] = savedCodexHome;
+      await rm(fakeHome, { recursive: true, force: true });
+    }
+  });
+
   it("adds only the hook before each message unless asked for the Stop hook, and keeps a Stop hook added earlier", async () => {
     const fakeHome = await mkdtemp(join(tmpdir(), "handin-autowait-"));
     try {

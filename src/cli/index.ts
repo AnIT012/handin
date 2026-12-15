@@ -28,6 +28,9 @@ import {
   hookCommand,
   wireClientConfig,
   wireStopHook,
+  removeHooks,
+  unwireClientConfig,
+  type RemoveResult,
   type HookClientId,
   type SupportedClientId,
 } from "./clients.js";
@@ -84,6 +87,7 @@ function printHelp(): void {
   console.log(`handin — zero-browser, local-first group chat MCP & CLI for AI chats
 
 Usage:
+  npx handin --remove [--dry-run]        Take handin out of every app again (MCP entries and hooks; files are copied first)
   npx handin [--verbose] [--auto-wait]   One-time setup: auto-wire installed AI apps (Claude, Antigravity, Cursor, Codex); --auto-wait also adds the Stop hook (wait for the room after each turn)
   handin init [--wire <all|none|id,id>] [--agents-md] [--dir <path>] [--auto-wait] [--dry-run]
   handin rooms [--dir <path>] [--json]
@@ -375,7 +379,30 @@ async function cmdHqRun(parsed: ParsedArgs): Promise<void> {
   console.log(`${new Date().toISOString()} stopped: ${why}`);
 }
 
+/** `npx handin --remove`: takes out only what setup added (MCP entries and hooks), copying each file first. */
+async function cmdRemove(parsed: ParsedArgs): Promise<void> {
+  const dryRun = boolFlag(parsed, "dry-run");
+  const changed: string[] = [];
+  const backups: string[] = [];
+  const note = (r: RemoveResult) => {
+    if (!r.changed) return;
+    changed.push(r.configPath);
+    if (r.backupPath) backups.push(r.backupPath);
+  };
+  for (const c of await detectClients()) for (const r of await unwireClientConfig(c, { dryRun })) note(r);
+  for (const id of HOOK_CLIENTS) note(await removeHooks(id as HookClientId, { dryRun }));
+  if (changed.length === 0) {
+    console.log("handin is not set up in any app on this PC; nothing was changed.");
+    return;
+  }
+  console.log(dryRun ? "(dry run, nothing changed) Would take handin out of:" : "Took handin out of:");
+  for (const p of changed) console.log(`  - ${p}`);
+  if (backups.length) console.log(`Each file was copied first (…handin-bak-<time>), so it can be put back.`);
+  console.log("Restart those apps once. Your rooms are kept in ~/.handin-global; delete that folder yourself if you no longer want them.");
+}
+
 async function cmdZeroSetup(parsed: ParsedArgs): Promise<void> {
+  if (boolFlag(parsed, "remove")) return cmdRemove(parsed);
   const dryRun = boolFlag(parsed, "dry-run");
   const verbose = boolFlag(parsed, "verbose");
   const wired = await wireDetectedClients("all", dryRun, !verbose, boolFlag(parsed, "auto-wait"));
