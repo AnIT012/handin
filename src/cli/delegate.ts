@@ -1,9 +1,10 @@
 import { clearThinking, markThinking } from "./presence.js";
 import { spawn } from "node:child_process";
-import { mkdir, open, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { formatChatMessages, type ChatMessage } from "../core/chat.js";
+import { atomicWriteFile } from "../store/folder-store.js";
 import { countChatEvents, formatCode, listRooms, loadChat, openGroupRoom, rewindCursor, writeCursor, type GroupRoomMeta } from "../store/chat-store.js";
 import { callGroupTool } from "./group-cli.js";
 import { checkSeat, fitMessages, renderRoomMessage, roomBlock } from "./hook-wait.js";
@@ -114,9 +115,8 @@ export async function readDelegate(roomDir: string, memberId: string): Promise<D
 export async function writeDelegate(roomDir: string, rec: DelegateRecord): Promise<void> {
   const file = recordPath(roomDir, rec.member_id);
   await mkdir(join(roomDir, "delegates"), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmp, JSON.stringify(rec, null, 2) + "\n", "utf8");
-  await rename(tmp, file);
+  // Retries when Windows (or a sync app) holds the file for a moment; seen as EPERM on rename.
+  await atomicWriteFile(file, JSON.stringify(rec, null, 2) + "\n");
 }
 
 /** Runs one agy turn: a new conversation, or the next turn of its own one. */

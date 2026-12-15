@@ -1,6 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { registryFilePath } from "./room-registry.js";
+import { atomicWriteFile } from "./folder-store.js";
 
 /**
  * Which room seat belongs to which open chat, for the Stop hook.
@@ -71,9 +72,7 @@ async function writeSeats(doc: SeatsDoc): Promise<void> {
     .sort((a, b) => b[1].at - a[1].at)
     .slice(0, MAX_BINDINGS);
   const out: SeatsDoc = { pending: doc.pending.slice(-MAX_PENDING), bindings: Object.fromEntries(bindings), wakes: Object.fromEntries(wakes) };
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmp, JSON.stringify(out, null, 2) + "\n", "utf8");
-  await rename(tmp, file);
+  await atomicWriteFile(file, JSON.stringify(out, null, 2) + "\n");
 }
 
 /** Called by handin_join: this seat may soon be claimed by the Stop hook of the same chat. */
