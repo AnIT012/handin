@@ -273,6 +273,8 @@ export async function runHq(params: {
     runAgy: params.runAgy,
     pollMs: Math.min(pollMs, 1000),
     idleMs: Number.POSITIVE_INFINITY, // the user may write from their phone hours later
+    // Never ended by failures either: a failed turn is said in the room, and the next message tries again.
+    maxFailures: Number.POSITIVE_INFINITY,
   }).finally(() => {
     stopped = true;
   });
