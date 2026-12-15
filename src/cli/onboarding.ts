@@ -33,8 +33,10 @@ export function prefersJapanese(env: NodeJS.ProcessEnv = process.env): boolean {
  * you are in comes first: in QA it was what felt useful within a minute, while a room needs a second
  * chat to be poked before its answers arrive.
  */
-export function firstRunGuide(wiredLabels: readonly string[], ja = prefersJapanese()): string[] {
-  const other = wiredLabels.includes("Codex") ? "Codex" : wiredLabels.includes("Antigravity") ? "Antigravity" : "Codex";
+export function firstRunGuide(wiredLabels: readonly string[], ja = prefersJapanese(), helpers: readonly string[] = []): string[] {
+  // Only a helper that can really run on this PC is named: naming one that is not installed would
+  // make the very first ask fail. With none, the guide is about rooms only.
+  const other = helpers[0];
   if (ja) {
     if (wiredLabels.length === 0) {
       return [
@@ -46,8 +48,15 @@ export function firstRunGuide(wiredLabels: readonly string[], ja = prefersJapane
     return [
       `1. つなぎました：${wiredLabels.join("、")}。それぞれ一度だけ開き直してください。` +
         (wiredLabels.includes("Codex") ? "Codex では、/hooks で handin のフックを一度だけ許可してください。" : ""),
-      `2. 例えば今のチャットで「${other} にも、このエラーの原因を見てもらって」と頼むと、${other} がこのフォルダのファイルを読み、1 分ほどで同じチャットに答えが届きます。${other} の画面は開かなくて大丈夫です。`,
-      "3. 2 つのチャットで話し合わせたい時は「handin のルームを開いて」と言い、出てきた #K7M4 のようなコードをもう片方のチャットに貼ります。",
+      ...(other
+        ? [
+            `2. 例えば今のチャットで「${other} にも、このエラーの原因を見てもらって」と頼むと、${other} がこのフォルダのファイルを読み、1 分ほどで同じチャットに答えが届きます。${other} の画面は開かなくて大丈夫です。`,
+            "3. 2 つのチャットで話し合わせたい時は「handin のルームを開いて」と言い、出てきた #K7M4 のようなコードをもう片方のチャットに貼ります。",
+          ]
+        : [
+            "2. 片方の AI チャットで「handin のルームを開いて」と言うと、#K7M4 のようなコードが返ってきます。",
+            "3. そのコードをもう片方の AI チャットに貼ると、2 つが話せるようになり、あなたもどちらからでも加われます。",
+          ]),
     ];
   }
   if (wiredLabels.length === 0) {
@@ -61,8 +70,15 @@ export function firstRunGuide(wiredLabels: readonly string[], ja = prefersJapane
     // Codex runs a new hook only after the user trusts it, and says nothing when one is waiting.
     `1. Connected: ${wiredLabels.join(", ")}. Restart those apps once.` +
       (wiredLabels.includes("Codex") ? " In Codex, also trust handin's hook once under /hooks." : ""),
-    `2. For example, say in the chat you are in: "Ask ${other} to look at what causes this error too." ${other} reads the files in this folder and its answer arrives in the same chat in about a minute. You do not need to open ${other}.`,
-    '3. To have two chats talk it over, say "Open a handin room for this" and paste the code it gives (like #K7M4) into your other chat.',
+    ...(other
+      ? [
+          `2. For example, say in the chat you are in: "Ask ${other} to look at what causes this error too." ${other} reads the files in this folder and its answer arrives in the same chat in about a minute. You do not need to open ${other}.`,
+          '3. To have two chats talk it over, say "Open a handin room for this" and paste the code it gives (like #K7M4) into your other chat.',
+        ]
+      : [
+          '2. In one AI chat, say: "Open a handin room for this."  It replies with a code like #K7M4.',
+          "3. Paste that code into your other AI chat. Now they can talk, and you can step in from either chat.",
+        ]),
   ];
 }
 

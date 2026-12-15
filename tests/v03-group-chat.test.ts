@@ -432,7 +432,7 @@ describe("v0.3 user-facing text: plain words, no internal ids", () => {
 
   it("first-run guide is three plain lines", async () => {
     const { firstRunGuide } = await import("../src/cli/onboarding.js");
-    const lines = firstRunGuide(["Claude Code", "Antigravity"], false);
+    const lines = firstRunGuide(["Claude Code", "Antigravity"], false, ["Antigravity"]);
     expect(lines).toHaveLength(3);
     expect(lines[0]).toBe("1. Connected: Claude Code, Antigravity. Restart those apps once.");
     // Asking another AI from the chat you are in comes before rooms, naming an app that is connected.
@@ -440,8 +440,17 @@ describe("v0.3 user-facing text: plain words, no internal ids", () => {
     expect(lines[2]).toContain("room");
     expect(lines.join("\n")).not.toMatch(/member_id|handin_|MCP|config/i);
     expect(firstRunGuide([], false)).toHaveLength(3);
+    // The helper named is one that runs on this PC, never a fixed "Codex".
+    expect(firstRunGuide(["Claude Code", "Codex"], false, ["Antigravity"])[1]).toContain("Ask Antigravity");
+    expect(firstRunGuide(["Claude Code", "Codex"], false, ["Antigravity"]).join("\n")).not.toContain("Ask Codex");
+    // With no helper installed, the guide is about rooms only.
+    const roomsOnly = firstRunGuide(["Claude Code", "Cursor"], false, []);
+    expect(roomsOnly).toHaveLength(3);
+    expect(roomsOnly[1]).toContain("Open a handin room");
+    expect(roomsOnly.join("\n")).not.toMatch(/Ask (Codex|Antigravity|Claude)/);
+    expect(firstRunGuide(["Claude Code"], true, [])[1]).toContain("ルームを開いて");
     // A Japanese PC gets the same three lines in Japanese.
-    const ja = firstRunGuide(["Claude Code", "Codex"], true);
+    const ja = firstRunGuide(["Claude Code", "Codex"], true, ["Codex", "Antigravity"]);
     expect(ja).toHaveLength(3);
     expect(ja[1]).toContain("「Codex にも、このエラーの原因を見てもらって」");
     expect(ja[0]).toContain("/hooks");

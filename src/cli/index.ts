@@ -41,7 +41,7 @@ import { processAlive, readHq, runHq, setupHq } from "./hq.js";
 import { callGroupTool, renderToolResult, runClaude, watchRooms } from "./group-cli.js";
 import { openInBrowser, startViewServer } from "./view-server.js";
 import { networkInterfaces } from "node:os";
-import { firstRunGuide, upsertAgentsMdSnippet } from "./onboarding.js";
+import { firstRunGuide, prefersJapanese, upsertAgentsMdSnippet } from "./onboarding.js";
 import { handinHome, stableCliEntry } from "./stable-install.js";
 import { access, rm } from "node:fs/promises";
 
@@ -431,7 +431,8 @@ async function cmdZeroSetup(parsed: ParsedArgs): Promise<void> {
     if (verbose) console.log(`Updated ${res.path} with handin pair protocol.`);
   }
   if (verbose) console.log("");
-  const guide = firstRunGuide(wired);
+  const { otherHelpers } = await import("./delegate.js");
+  const guide = firstRunGuide(wired, prefersJapanese(), wired.length ? await otherHelpers() : []);
   if (dryRun && wired.length > 0) {
     guide[0] = guide[0]!.replace("1. Connected:", "1. (dry run, nothing changed) Would connect:").replace("1. つなぎました：", "1. （試しに実行、何も変えていません）つなぐ予定：");
   }
