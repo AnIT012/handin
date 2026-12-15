@@ -77,7 +77,9 @@ Weeks later, say *"let's continue that login fix with Antigravity"*. Your AI ask
 - **What you do once:** restart those apps. In Codex, also trust handin's hooks under `/hooks`. When a chat joins a room, handin tells it if one of these is still missing (from the hooks' own record of having run, with no test message), and says nothing when all is well.
 - **What to expect:** Claude Code and Antigravity get room messages with your next message, and Claude Code can wait for an answer after a turn. Codex gets them when you next type in it; it is never held waiting.
 - **Helpers only read:** a background Antigravity runs in its plan mode; a background Codex runs `codex exec` in its read-only sandbox, without your Codex settings, connectors, plugins or browser use, and refuses to run in a folder with its own Codex settings. That is each app's own mode doing the work, not a separate lock from handin.
-- **Undo:** `npx handin --remove` takes out only handin's MCP entries and hooks (every other setting and hook stays), copying each file it changes first; add `--dry-run` to see the list without changing anything. Or delete the `handin` entries yourself, or put back a `.handin-bak-` copy. Turn the hooks off for a while with `HANDIN_HOOK=off`. Rooms are plain files in `~/.handin-global/`; delete the folder to remove them.
+- **Where it runs from:** run with `npx`, setup first copies handin out of npx's temporary cache to `~/.handin-global/app/<version>/` and writes that path, so the settings keep working after npm clears its cache. `npm install -g handin` and then `handin` works too.
+- **Something wrong?** See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): each problem, why it happens, and what to do.
+- **Undo:** `npx handin --remove` takes out only handin's MCP entries and hooks (every other setting and hook stays) and deletes handin's program copy in `~/.handin-global/app/`, copying each file it changes first; add `--dry-run` to see the list without changing anything. Or delete the `handin` entries yourself, or put back a `.handin-bak-` copy. Turn the hooks off for a while with `HANDIN_HOOK=off`. Rooms are plain files in `~/.handin-global/`; delete the folder to remove them.
 - **HQ** (optional) puts three files in a folder you choose (for example in Dropbox) so Duet can reach this PC; nothing else leaves the computer.
 
 ## For your company's approval: where your data goes
@@ -94,7 +96,7 @@ You can paste this section into an internal request for a new tool.
 
 ## Watch the rooms (optional)
 
-`handin view` opens a page in your browser that lists your rooms and shows each conversation as it happens, with a green dot on the AIs that are active. It is for watching only: you still talk in the AI chats. From the page you can bring back an AI that went quiet (a new Claude Code window, or a line to paste into the other chat) and close a room. It only answers on this computer unless you add `--lan`, which prints a link with an access key.
+`handin view` opens a page in your browser that lists your rooms and shows each conversation as it happens, with a green dot on the AIs that are active. It is for watching only: you still talk in the AI chats. From the page you can bring back an AI that went quiet (a new Claude Code window, or a line to paste into the other chat) and end a room (an ended room can be reopened with its history). It only answers on this computer unless you add `--lan`, which prints a link with an access key.
 
 Each chat in a room shows which project it works on and its own title (for example `Claude (my-app · Fix login bug)`), so you can tell your windows apart. Rooms keep the project they were opened in, and the page groups them by project, so `[design]`, `[debug]` and `[marketing]` rooms of one app sit together.
 

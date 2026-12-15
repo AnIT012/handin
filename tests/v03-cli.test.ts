@@ -100,6 +100,28 @@ describe("v0.3 CLI for scripts and harnesses (join / post / read / leave)", () =
   }, 30_000);
 });
 
+describe("handin --remove", () => {
+  it("also takes away the program copy setup made out of npx's cache (dry run first), and never the rooms", async () => {
+    const fakeHome = join(work, "user");
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(join(home, "app", "0.3.0", "node_modules"), { recursive: true });
+    await mkdir(join(home, "rooms"), { recursive: true });
+    // A fake user folder, so no real app settings are read or touched.
+    const env = { ...process.env, HANDIN_HOME: home, HOME: fakeHome, USERPROFILE: fakeHome, APPDATA: join(fakeHome, "AppData", "Roaming"), LOCALAPPDATA: join(fakeHome, "AppData", "Local") };
+    const dry = await run(process.execPath, [cli, "--remove", "--dry-run"], { cwd: work, env });
+    expect(dry.stdout).toContain("Would delete handin's own program copy");
+    // Guard: the real run below must see no app settings at all, or it would change the real ones.
+    expect(dry.stdout).toContain("not set up in any app on this PC");
+    const { access } = await import("node:fs/promises");
+    const exists = (p: string) => access(p).then(() => true, () => false);
+    expect(await exists(join(home, "app"))).toBe(true);
+    const done = await run(process.execPath, [cli, "--remove"], { cwd: work, env });
+    expect(done.stdout).toContain("Deleted handin's own program copy");
+    expect(await exists(join(home, "app"))).toBe(false);
+    expect(await exists(join(home, "rooms"))).toBe(true);
+  }, 60_000);
+});
+
 describe("handin claude", () => {
   it("adds the channel flags so nobody has to type them", () => {
     expect(buildClaudeLaunch(["--resume", "abc"])).toEqual({

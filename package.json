@@ -23,6 +23,8 @@
     "dist/**/*.js",
     "dist/**/*.d.ts",
     "README.md",
+    "README.ja.md",
+    "docs/TROUBLESHOOTING.md",
     "LICENSE"
   ],
   "bin": {

@@ -83,7 +83,16 @@ describe("handin hq (Duet's window in Dropbox)", () => {
     expect((await readdir(box)).sort()).toEqual(["DUET.md", "STATE.md", "inbox"]);
     expect((await readdir(join(box, "inbox"))).sort()).toEqual(["done", "rejected"]);
     expect(hq.roomDir.startsWith(home)).toBe(true);
-    expect(await readFile(join(box, "DUET.md"), "utf8")).toContain("inbox/");
+    const guide = await readFile(join(box, "DUET.md"), "utf8");
+    expect(guide).toContain("inbox/");
+    // English first, Japanese below, and both name the lines STATE.md really has.
+    expect(guide.indexOf("## Talk")).toBeGreaterThan(0);
+    expect(guide.indexOf("## 話す")).toBeGreaterThan(guide.indexOf("## Talk"));
+    const stateText = await readFile(join(box, "STATE.md"), "utf8");
+    for (const label of ["Last synced", "Not taken in yet"]) {
+      expect(stateText).toContain(label);
+      expect(guide.split(label).length - 1).toBe(2);
+    }
     const state = await readFile(join(box, "STATE.md"), "utf8");
     expect(state).toMatch(/^Last synced: \d{4}-/);
     expect(state).toContain("Not taken in yet: none");

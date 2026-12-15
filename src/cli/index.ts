@@ -42,6 +42,8 @@ import { callGroupTool, renderToolResult, runClaude, watchRooms } from "./group-
 import { openInBrowser, startViewServer } from "./view-server.js";
 import { networkInterfaces } from "node:os";
 import { firstRunGuide, upsertAgentsMdSnippet } from "./onboarding.js";
+import { handinHome, stableCliEntry } from "./stable-install.js";
+import { access, rm } from "node:fs/promises";
 
 interface ParsedArgs {
   positional: string[];
@@ -239,7 +241,10 @@ async function wireDetectedClients(
     return [];
   }
 
-  const cliEntry = fileURLToPath(import.meta.url);
+  // Never write npx's temporary cache into settings: copy out of it first (see stable-install.ts).
+  const stable = await stableCliEntry(fileURLToPath(import.meta.url), { dryRun });
+  if (stable.note) (stable.copiedTo ? log : console.log)(stable.note);
+  const cliEntry = stable.entry;
   const wireSpec = {
     command: process.execPath,
     args: [cliEntry, "mcp"],
@@ -391,13 +396,27 @@ async function cmdRemove(parsed: ParsedArgs): Promise<void> {
   };
   for (const c of await detectClients()) for (const r of await unwireClientConfig(c, { dryRun })) note(r);
   for (const id of HOOK_CLIENTS) note(await removeHooks(id as HookClientId, { dryRun }));
+  // The copy setup made when it ran from npx's cache (stable-install.ts): only a program, never rooms.
+  const appCopy = join(handinHome(), "app");
+  const hasCopy = await access(appCopy).then(() => true, () => false);
+  let copyLine: string | null = null;
+  if (hasCopy) {
+    if (dryRun) copyLine = `Would delete handin's own program copy in ${appCopy}.`;
+    else
+      copyLine = await rm(appCopy, { recursive: true, force: true }).then(
+        () => `Deleted handin's own program copy in ${appCopy}.`,
+        (e: unknown) => `Could not delete handin's program copy in ${appCopy} (${e instanceof Error ? e.message : String(e)}); close the apps and delete that folder yourself.`,
+      );
+  }
   if (changed.length === 0) {
+    if (copyLine) console.log(copyLine);
     console.log("handin is not set up in any app on this PC; nothing was changed.");
     return;
   }
   console.log(dryRun ? "(dry run, nothing changed) Would take handin out of:" : "Took handin out of:");
   for (const p of changed) console.log(`  - ${p}`);
   if (backups.length) console.log(`Each file was copied first (…handin-bak-<time>), so it can be put back.`);
+  if (copyLine) console.log(copyLine);
   console.log("Restart those apps once. Your rooms are kept in ~/.handin-global; delete that folder yourself if you no longer want them.");
 }
 

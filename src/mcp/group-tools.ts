@@ -104,7 +104,7 @@ const USER_ERROR_TEXT: Record<string, string> = {
   ATTACHMENT_TOO_LARGE: "That file was not sent: it is larger than 10 MB.",
   ATTACHMENT_BINARY_REFUSED: "That file was not sent: only text files, images and PDFs can be shared.",
   ATTACHMENT_NOT_FOUND: "That file was not sent: it could not be found.",
-  ROOM_CLOSED: "This room is closed. A new room can be opened at any time.",
+  ROOM_CLOSED: "This room is closed. It can be reopened with its history, or a new room opened.",
   ROOM_NOT_FOUND: "No room with that code was found on this computer.",
   NOT_A_GROUP_ROOM: "That code belongs to an older handin session. A new room needs to be opened.",
   NAME_TAKEN: "Another chat is already in this room under the same name and is still active.",
