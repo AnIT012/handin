@@ -11,7 +11,7 @@ export function buildAgentsMdSnippet(roomName: string): string {
     "",
     "- When asked to work with another AI again without a `#CODE`, call `handin_rooms` first and ask whether to resume a saved `#CODE` room (with preserved memory) or open a new room.",
     "- Call `handin_join` to create or join a room, keep the returned `member_id`, and pass `member_id` on every `handin_read`, `handin_post`, and `handin_leave` call.",
-    "- Always paste the returned `display` text verbatim (unshortened) into your chat so the user can follow the full conversation in every window. Relay user messages meant for the room with `handin_post(author=\"human\")`. Never attach `.env` or secret keys.",
+    "- Tell the user each new room message in one short line (who wrote and the gist); do not paste the room's full text, which stays in the room and in `handin view`. Relay user messages meant for the room with `handin_post(author=\"human\")`. Never attach `.env` or secret keys.",
     "- Talk to the user in plain words: only the room code (like `#K7M4`), who is in the room and what was said. Never show member ids, tool names or JSON to the user.",
     END_MARKER,
   ].join("\n");

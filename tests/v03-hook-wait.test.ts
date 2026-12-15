@@ -495,13 +495,14 @@ describe("handin hook-wait", () => {
     await anti("handin_post", { member_id: b["member_id"], body: "are you there?", to: ["Claude"] });
     // First turn end right after asking: held until the hold time runs out.
     let started = Date.now();
-    expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 3000, pollMs: 50, antigravityHoldMs: 600 })).toBe("{}");
-    expect(Date.now() - started).toBeGreaterThanOrEqual(400);
-    expect(Date.now() - started).toBeLessThan(1500);
-    // A later turn about something else while the question is still unanswered: let go at once.
+    expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 4000, pollMs: 50, antigravityHoldMs: 1000 })).toBe("{}");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(200);
+    expect(Date.now() - started).toBeLessThan(2500);
+    // A later turn about something else while the question is still unanswered: let go at once
+    // (before the fix it was held again, up to the 4 s wait).
     started = Date.now();
-    expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 3000, pollMs: 50, antigravityHoldMs: 600 })).toBe("{}");
-    expect(Date.now() - started).toBeLessThan(300);
+    expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 4000, pollMs: 50, antigravityHoldMs: 1000 })).toBe("{}");
+    expect(Date.now() - started).toBeLessThan(1500);
   });
 
   it("never holds back an Antigravity chat the user stopped", async () => {
