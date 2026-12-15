@@ -384,6 +384,22 @@ describe("handin hook-wait", () => {
     expect(Date.now() - started).toBeLessThan(1500);
   });
 
+  it("does not wait at all when the user's message is already queued before the wait starts", async () => {
+    const { a } = await twoChats();
+    const transcript = await transcriptWith(a["member_id"]);
+    const { appendFile } = await import("node:fs/promises");
+    await appendFile(transcript, JSON.stringify({ type: "queue-operation", operation: "enqueue", content: "hey" }) + "\n", "utf8");
+    const input = JSON.stringify({ session_id: "s-queued", transcript_path: transcript });
+    let started = Date.now();
+    expect(await runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 4000, pollMs: 50 })).toBe("");
+    expect(Date.now() - started).toBeLessThan(1500);
+    // Once it was taken in (dequeued), the chat waits for the room as usual.
+    await appendFile(transcript, JSON.stringify({ type: "queue-operation", operation: "dequeue" }) + "\n", "utf8");
+    started = Date.now();
+    expect(await runHookWait({ client: "claude-code", stdinText: input, maxWaitMs: 800, pollMs: 50 })).toBe("");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(700);
+  });
+
   it("stops an Antigravity chat's wait the moment the user types to it", async () => {
     const { b } = await twoChats();
     const dir = await tempDir("handin-transcript-");

@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { watch, type FSWatcher } from "node:fs";
+import { type FSWatcher } from "node:fs";
+import { safeWatch } from "../store/safe-watch.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -407,7 +408,7 @@ export async function startViewServer(options: ViewServerOptions): Promise<ViewS
       };
       let watcher: FSWatcher | null = null;
       try {
-        watcher = watch(join(roomDir, "events"), () => void push());
+        watcher = safeWatch(join(roomDir, "events"), () => void push());
       } catch {
         watcher = null;
       }

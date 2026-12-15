@@ -1,5 +1,6 @@
 import { spawn as nodeSpawn, spawnSync, type SpawnOptions } from "node:child_process";
-import { watch, type FSWatcher } from "node:fs";
+import { type FSWatcher } from "node:fs";
+import { safeWatch } from "../store/safe-watch.js";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -256,7 +257,7 @@ export async function watchRooms(params: {
 
   for (const room of rooms) {
     try {
-      room.watcher = watch(join(room.roomDir, "events"), () => void check(room));
+      room.watcher = safeWatch(join(room.roomDir, "events"), () => void check(room));
     } catch {
       room.watcher = null;
     }

@@ -1,4 +1,5 @@
-import { watch, type FSWatcher } from "node:fs";
+import { type FSWatcher } from "node:fs";
+import { safeWatch } from "../store/safe-watch.js";
 import { access, readFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -248,10 +249,10 @@ export function createHandinMcpServer(options: CreateMcpServerOptions = {}): Mcp
     };
 
     try {
-      const watcher = watch(eventsDir, () => {
+      const watcher = safeWatch(eventsDir, () => {
         void scanAndPush();
       });
-      channelWatchers.set(watchKey, watcher);
+      if (watcher) channelWatchers.set(watchKey, watcher);
     } catch {
       // Directory may not be watchable in restricted environments
     }

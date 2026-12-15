@@ -327,6 +327,29 @@ export async function userMessageQueued(path: string, fromSize: number): Promise
   }
 }
 
+/**
+ * Claude Code: is a message the user typed still waiting in the queue? The last queue-operation
+ * line is an `enqueue` that no `dequeue` / `remove` has followed. Checked before the wait starts,
+ * so a message typed just before (or while) the hook started is never held behind it.
+ */
+export async function userMessagePending(path: string): Promise<boolean> {
+  const text = await readTranscriptTail(path);
+  if (!text) return false;
+  const lines = text.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (!line.includes("queue-operation")) continue;
+    try {
+      const e = JSON.parse(line) as Record<string, unknown>;
+      if (e["type"] !== "queue-operation") continue;
+      return e["operation"] === "enqueue";
+    } catch {
+      // a line still being written
+    }
+  }
+  return false;
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -377,6 +400,7 @@ export async function runHookWait(params: {
     // The user writing to this chat directly ends the wait at once, so their message is not held.
     const transcriptPath = str(input, "transcript_path", "transcriptPath");
     let watchedSize = transcriptPath ? (await userMessageQueued(transcriptPath, Number.MAX_SAFE_INTEGER)).size : 0;
+    if (client === "claude-code" && transcriptPath && (await userMessagePending(transcriptPath))) return stop;
     let maxWaitMs = Math.max(0, params.maxWaitMs);
     if (client === "antigravity") {
       // A message already waiting wakes it at once below. Otherwise hold only for its own open

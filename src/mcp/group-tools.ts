@@ -1,4 +1,5 @@
-import { watch, type FSWatcher } from "node:fs";
+import { type FSWatcher } from "node:fs";
+import { safeWatch } from "../store/safe-watch.js";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -400,7 +401,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
       }
     };
     try {
-      watchers.set(memberId, watch(join(roomDir, "events"), () => void scan()));
+      { const w = safeWatch(join(roomDir, "events"), () => void scan()); if (w) watchers.set(memberId, w); }
     } catch {
       // Watching is optional (restricted file systems).
     }
