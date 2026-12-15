@@ -490,7 +490,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
   // 1. handin_join
   server.tool(
     "handin_join",
-    "Open a shared room so this chat can talk with the user's other AI chats (Claude, Antigravity, Codex, Cursor...), or join one with its #CODE. Use when the user says things like 'work on this with Antigravity', 'open a room', or pastes a code like #K7M4. When you open a new room, tell the user: \"I opened room #K7M4. Paste #K7M4 into your other AI chat.\" Keep the returned member_id to yourself and pass it to every other handin tool.",
+    "Open a shared room so this chat can talk with the user's other AI chats (Claude, Antigravity, Codex, Cursor...), or join one with its #CODE. Use when the user says things like 'work on this with Antigravity', 'open a room', or pastes a code like #K7M4. When you open a new room, tell the user: \"I opened room #K7M4. Paste #K7M4 into your other AI chat.\" Keep the returned member_id to yourself and pass it to every other handin tool. To hand a task to another chat the user already has (\"have my job-hunting chat draft this\"): open a room, post the task there first, then tell the user to paste the code into that chat.",
     {
       code: z.string().optional().describe("Room code to join, e.g. #K7M4. Leave out to open a new room."),
       name: z.string().min(1).describe("Your name in the room, e.g. Claude, Antigravity, Codex"),

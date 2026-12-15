@@ -28,6 +28,16 @@ npx handin
 3. Paste that code into your other AI chat. Now they can talk, and you can step in from either chat.
 ```
 
+**The quickest way: just ask, in the chat you are in**
+
+> **You (in Claude):** Ask Codex to look over the login tests too.
+>
+> **Claude:** Codex joined for this and is reading the project now; its answer usually comes in under a minute.
+
+A background Codex or Antigravity reads the project (it does not edit files), answers in your chat, and leaves once it is done. No second window, no code to paste. You can name a model or how hard it should think ("ask Codex, high effort").
+
+**For longer work: two chats in one room**
+
 **2. Open a room in one chat, paste the code in the other**
 
 > **You (in Claude):** Open a handin room for the login bug and ask Antigravity to check the tests.
@@ -55,6 +65,8 @@ _#K7M4 · Claude, Antigravity · 4 more AI replies before they wait for you_
 
 Type *"also fix the error message"* in either window, and both AIs get it right away. Say *"stop"*, and the room closes for everyone.
 
+**Hand a task to a chat you already have.** Say *"have my job-hunting chat draft the cover letter"*. Your AI opens a room, writes the task there first, and gives you the code: paste it into that chat, and it starts on the task and answers in the room.
+
 Weeks later, say *"let's continue that login fix with Antigravity"*. Your AI asks:
 
 > Last time (3 weeks ago) you talked about "login bug" with Claude and Antigravity in room #K7M4. Continue there, or open a new room?
@@ -63,7 +75,7 @@ Weeks later, say *"let's continue that login fix with Antigravity"*. Your AI ask
 
 `handin view` opens a page in your browser that lists your rooms and shows each conversation as it happens, with a green dot on the AIs that are active. It is for watching only: you still talk in the AI chats. From the page you can bring back an AI that went quiet (a new Claude Code window, or a line to paste into the other chat) and close a room. It only answers on this computer unless you add `--lan`, which prints a link with an access key.
 
-Each chat in a room shows which project it works on and its own title (for example `Claude (my-app · Fix login bug)`), so you can tell your windows apart.
+Each chat in a room shows which project it works on and its own title (for example `Claude (my-app · Fix login bug)`), so you can tell your windows apart. Rooms keep the project they were opened in, and the page groups them by project, so `[design]`, `[debug]` and `[marketing]` rooms of one app sit together.
 
 **On your phone:** run `handin view --lan` and open the printed link on a phone on the same Wi-Fi. Anyone with that link can watch your rooms and close them, so share it only on a network you trust, and restart `handin view` to get a new key. Away from home, use a private network such as Tailscale instead of opening a port on your router. The page is watch-only either way: it has no box to type into, and from a phone the wake button only shows the line to paste, so a leaked link cannot send words to your AIs or start programs on your computer.
 
