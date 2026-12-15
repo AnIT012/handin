@@ -241,15 +241,16 @@ async function startHelper(params: {
   model?: string | undefined;
   effort?: "low" | "medium" | "high" | "xhigh" | undefined;
 }): Promise<{ name: string }> {
-  const { startDelegate, findCodex, findClaude, codexConfigWithTools } = await import("../cli/delegate.js");
+  const { startDelegate, findCodex, findClaude, codexConfigWithTools, insteadLine } = await import("../cli/delegate.js");
+  // Each refusal names only helpers that are installed here, so the next ask does not fail too.
   if (params.app === "claude" && !(await findClaude())) {
-    throw new ChatStoreError("HELPER_UNAVAILABLE", "Claude Code is not installed on this PC, so it cannot be brought in. Ask Antigravity or Codex instead.");
+    throw new ChatStoreError("HELPER_UNAVAILABLE", "Claude Code is not installed on this PC, so it cannot be brought in." + (await insteadLine("claude")));
   }
   // Said to the asking chat at once, instead of a helper that joins and then cannot answer.
   if (params.app === "codex") {
-    if (!(await findCodex())) throw new ChatStoreError("HELPER_UNAVAILABLE", "Codex is not installed on this PC, so it cannot be brought in. Ask Antigravity instead.");
+    if (!(await findCodex())) throw new ChatStoreError("HELPER_UNAVAILABLE", "Codex is not installed on this PC, so it cannot be brought in." + (await insteadLine("codex")));
     if (await codexConfigWithTools(params.cwd)) {
-      throw new ChatStoreError("HELPER_UNAVAILABLE", "This project folder has its own Codex settings, so the Codex helper does not run here. Ask Antigravity instead.");
+      throw new ChatStoreError("HELPER_UNAVAILABLE", "This project folder has its own Codex settings, so the Codex helper does not run here." + (await insteadLine("codex")));
     }
   }
   const cliEntry = process.env["HANDIN_CLI_ENTRY"]?.trim() || fileURLToPath(new URL("../cli/index.js", import.meta.url));

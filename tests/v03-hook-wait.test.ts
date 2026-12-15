@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -707,7 +707,9 @@ describe("wiring the Stop hook", () => {
       const toml = await readFile(join(fakeHome, ".codex", "config.toml"), "utf8");
       expect(toml).not.toContain("handin");
       expect(toml).toContain("[mcp_servers.other]");
-      expect(await readFile(join(fakeHome, ".codex", "hooks.json"), "utf8")).not.toContain("hook-");
+      // Codex's hooks.json held only handin's hook, so it goes (its backup stays next to it).
+      await expect(readFile(join(fakeHome, ".codex", "hooks.json"), "utf8")).rejects.toThrow();
+      expect((await readdir(join(fakeHome, ".codex"))).some((f) => f.startsWith("hooks.json.handin-bak"))).toBe(true);
       // A second run finds nothing and touches nothing.
       for (const c of clients) for (const r of await unwireClientConfig(c)) expect(r.changed).toBe(false);
       expect((await removeHooks("claude-code", { home: fakeHome })).changed).toBe(false);
@@ -772,10 +774,14 @@ describe("wiring the Stop hook", () => {
 
   it("writes the file with a backup", async () => {
     const fakeHome = await tempDir("handin-fake-home-");
-    await wireStopHook("antigravity", "c", { home: fakeHome });
+    await wireStopHook("antigravity", "b", { home: fakeHome });
     const res = await wireStopHook("antigravity", "c", { home: fakeHome });
     expect(res.backupPath).not.toBeNull();
     const doc = JSON.parse(await readFile(res.configPath, "utf8")) as Json;
     expect(doc["handin-wait"]["Stop"][0]["command"]).toBe("c");
+    // Running setup again with nothing to change leaves the file alone: no pile of identical backups.
+    const again = await wireStopHook("antigravity", "c", { home: fakeHome });
+    expect(again.backupPath).toBeNull();
+    expect((await readdir(join(fakeHome, ".gemini", "config"))).filter((f) => f.includes("handin-bak")).length).toBe(1);
   });
 });

@@ -9,7 +9,7 @@ Connect your everyday Claude, Codex, and Antigravity chats in the background —
 
 - **Zero copy-paste between AIs. One short line shares context, code, and screenshots across chats.** — Links the AI apps you already use in the background, so there is no new chat UI to switch to.
 - **Call another company's AI in the background from your current chat.** — Delegate a read-only review or investigation without opening another window; it answers in your chat and leaves automatically (great for using another subscription or free tier).
-- **Run as many topic rooms in parallel as you want, and switch the lead AI anytime.** — Split rooms by topic (`#planning`, `#debug`, `#launch`) per project with full history. There is no fixed parent/child hierarchy: code in Claude, switch to Antigravity for live QA whenever you want.
+- **Run as many topic rooms in parallel as you want, and switch the lead AI anytime.** — Split rooms by topic (planning, debug, launch) per project, each with its own code and full history. There is no fixed parent/child hierarchy: code in Claude, switch to Antigravity for live QA whenever you want.
 - **100% local, no external server. One command to install, one command to remove.** — handin uses no relay server and keeps rooms as plain files on your computer, so your data stays within the AI tools your company already allows (only the optional phone HQ syncs 3 small mailbox files to a folder you pick). Run `npx handin` to set up, and `npx handin --remove` to undo cleanly without touching your other settings.
 
 ---
@@ -40,7 +40,7 @@ No second window, no room code to paste. Just ask in the chat you are already in
 >
 > **Claude:** Calling Codex in the background to check the project. I will bring back its answer here once it finishes.
 
-A background Codex or Antigravity reads the project (without editing files), posts its answer into your chat, and leaves automatically. You can also specify model or effort (for example, *"ask Codex with high effort"*).
+A background Codex or Antigravity reads the project (without editing files), posts its answer into your chat, and leaves automatically. You can also specify model or effort (for example, *"ask Codex with high effort"*). A background Claude needs the `claude` command signed in once in a terminal; the copy inside the Claude desktop app cannot be used this way.
 
 ### 2. Longer parallel work: connect existing chats into topic rooms
 
@@ -80,7 +80,7 @@ handin view
 
 Opens a live, watch-only dashboard in your browser grouped by project.
 
-- **Built-in attachment previews:** Safely preview image thumbnails, Markdown, code files, and PDFs right in the browser.
+- **Built-in attachment previews:** Safely preview images, Markdown, and code right in the browser; PDFs and other files download with one click.
 - **Clear status at a glance:** See which AI is thinking, when each chat last checked in, and which project each room belongs to.
 - **End and reopen rooms:** End finished rooms from the UI, and reopen them anytime with full history intact.
 - **Watch-only & local by default:** There is no input box — you always talk from your own AI chats. It listens on `127.0.0.1` only unless you explicitly pass `--lan` (for remote access, use a private network like Tailscale rather than opening router ports).

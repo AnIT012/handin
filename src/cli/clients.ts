@@ -1,4 +1,4 @@
-import { access, copyFile, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 
@@ -123,7 +123,10 @@ async function getClientSpecs(home: string): Promise<Array<{
 export async function detectClients(home: string = homedir()): Promise<DetectedClient[]> {
   const results: DetectedClient[] = [];
   for (const spec of await getClientSpecs(home)) {
-    const installed = await exists(spec.configPath);
+    // An app that has never had an MCP server added often has its folder but no settings file yet
+    // (seen: Cursor with ~/.cursor and no mcp.json). Its folder is enough; setup creates the file.
+    // Claude Code always writes ~/.claude.json, and its "folder" would be the home folder itself.
+    const installed = (await exists(spec.configPath)) || (spec.id !== "claude-code" && (await exists(dirname(spec.configPath))));
     let alreadyWired = false;
     if (installed) {
       try {
@@ -249,6 +252,10 @@ async function wireOneConfig(
     nextContent = upsertCodexToml(existing, wire);
   }
 
+  // Running setup again must not pile up identical backups.
+  if (existed && (await readFile(client.configPath, "utf8")) === nextContent) {
+    return { id: client.id, configPath: client.configPath, backupPath: null, changed: false };
+  }
   if (options.dryRun) {
     return {
       id: client.id,
@@ -402,6 +409,8 @@ export async function wireStopHook(
   // Codex reads the same hooks.json shape as Claude Code's settings (events, matcher groups, handlers).
   const pick = { stop: options.stop !== false };
   const next = client === "antigravity" ? upsertAntigravityStopHook(doc, command, pick) : upsertClaudeStopHook(doc, command, client, pick);
+  const nextText = JSON.stringify(next, null, 2) + "\n";
+  if (existed && (await readFile(configPath, "utf8")) === nextText) return { client, configPath, backupPath: null };
   if (options.dryRun) return { client, configPath, backupPath: null };
 
   await mkdir(dirname(configPath), { recursive: true });
@@ -411,7 +420,7 @@ export async function wireStopHook(
     await copyFile(configPath, backupPath);
   }
   const tmp = `${configPath}.${process.pid}.${nowMs}.tmp`;
-  await writeFile(tmp, JSON.stringify(next, null, 2) + "\n", "utf8");
+  await writeFile(tmp, nextText, "utf8");
   await rename(tmp, configPath);
   return { client, configPath, backupPath };
 }
@@ -505,8 +514,9 @@ export function withoutOurHooks(doc: Record<string, unknown>, client: HookClient
 }
 
 export async function removeHooks(client: HookClientId, options: { home?: string; dryRun?: boolean; nowMs?: number } = {}): Promise<RemoveResult> {
-  return rewriteIfChanged(
-    hookConfigPath(client, options.home ?? homedir()),
+  const configPath = hookConfigPath(client, options.home ?? homedir());
+  const res = await rewriteIfChanged(
+    configPath,
     (raw) => {
       if (!raw.trim()) return null;
       const doc = JSON.parse(raw) as Record<string, unknown>;
@@ -515,4 +525,11 @@ export async function removeHooks(client: HookClientId, options: { home?: string
     },
     options,
   );
+  // Codex's and Antigravity's hooks.json usually exist only because setup made them. Left as "{}" they
+  // look like something is still set up; the backup next to it keeps what was there.
+  if (res.changed && !options.dryRun && client !== "claude-code") {
+    const left = await readFile(configPath, "utf8").catch(() => "");
+    if (left.trim() === "{}") await rm(configPath, { force: true });
+  }
+  return res;
 }
