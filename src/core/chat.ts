@@ -201,7 +201,7 @@ export function findActiveMemberByChatRef(proj: ChatProjection, chatRef: string)
  * brought in for and leave, so their answers do not use up the room's AI turns: the chats that
  * ask them still do, which keeps any back-and-forth bounded.
  */
-export const ONE_TASK_HELPER_CLIENTS: ReadonlySet<string> = new Set(["antigravity-helper", "codex-helper"]);
+export const ONE_TASK_HELPER_CLIENTS: ReadonlySet<string> = new Set(["antigravity-helper", "codex-helper", "claude-helper"]);
 
 export function isOneTaskHelper(member: ChatMember | undefined): boolean {
   return !!member && ONE_TASK_HELPER_CLIENTS.has(member.client);

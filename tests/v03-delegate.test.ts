@@ -327,6 +327,35 @@ if (!args.includes("-m")) {
     expect(said.some((m) => /own Codex settings/.test(m["body"]))).toBe(true);
   });
 
+  it("runs Claude Code as a helper too: plan mode, no settings or MCP servers, its own session, and says when it is not signed in", async () => {
+    const script = join(home, "fake-claude.mjs");
+    const log = join(home, "claude-calls.jsonl");
+    await writeTextFile(
+      script,
+      `import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const prompt = readFileSync(0, "utf8");
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, prompt, hook: process.env.HANDIN_HOOK }) + "\\n");
+if (prompt.includes("expired")) { console.error("Failed to authenticate: OAuth session expired"); process.exit(1); }
+const ri = args.indexOf("--resume");
+console.log(JSON.stringify({ type: "result", is_error: false, result: "answer to: " + prompt.trim(), session_id: ri >= 0 ? args[ri + 1] : "sess-1" }));
+`,
+      "utf8",
+    );
+    const { claudeRunner, HelperRefusal } = await import("../src/cli/delegate.js");
+    const run = claudeRunner(process.execPath, 30, [script]);
+    expect(await run({ prompt: "hello", conversationId: null, cwd: home, mode: "plan", model: "opus-x", effort: "low" })).toEqual({ conversationId: "sess-1", response: "answer to: hello" });
+    expect((await run({ prompt: "again", conversationId: "sess-1", cwd: home, mode: "plan" })).conversationId).toBe("sess-1");
+    await expect(run({ prompt: "expired", conversationId: null, cwd: home, mode: "plan" })).rejects.toBeInstanceOf(HelperRefusal);
+    const calls = (await readTextFile(log, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { args: string[]; hook: string });
+    for (const c of calls) {
+      expect(c.args).toEqual(expect.arrayContaining(["-p", "--restricted", "--strict-mcp-config", "--permission-mode", "plan"]));
+      expect(c.hook).toBe("off"); // handin's own hooks never run inside the helper
+    }
+    expect(calls[0]!.args).toEqual(expect.arrayContaining(["--model", "opus-x", "--effort", "low"]));
+    expect(calls[1]!.args.slice(-2)).toEqual(["--resume", "sess-1"]);
+  });
+
   it("a one-task helper answers even when the chats have used their AI turns", async () => {
     const claude = await agent();
     const a = await claude("handin_join", { name: "Claude", client: "claude-code", max_rounds_per_human: 1 });

@@ -23,7 +23,7 @@ import { runDelegate, writeDelegate, type RunAgy, type DelegateApp } from "./del
 export const DUET_NAME = "Duet";
 export const COMMANDER_NAME = "Antigravity HQ";
 /** The commander's name for each app that can be it. */
-export const COMMANDER_NAMES: Record<DelegateApp, string> = { antigravity: COMMANDER_NAME, codex: "Codex HQ" };
+export const COMMANDER_NAMES: Record<DelegateApp, string> = { antigravity: COMMANDER_NAME, codex: "Codex HQ", claude: "Claude HQ" };
 /** HQ's name in the other rooms, where it passes work on and hears back. */
 export const HQ_NAME = "HQ";
 /** In HQ, who brings back what the other rooms answered. */
@@ -185,7 +185,7 @@ export async function setupHq(params: {
   const cmd = await callGroupTool("handin_join", {
     code,
     name: commander,
-    client: app === "codex" ? "codex-cli" : "antigravity-cli",
+    client: `${app}-cli`,
     chat_title: "HQ commander (background)",
   });
   if (!cmd.ok) throw new Error(String(cmd.json["say_to_user"] ?? cmd.json["message"] ?? "could not seat the commander"));

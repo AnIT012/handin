@@ -237,11 +237,14 @@ async function startHelper(params: {
   task: string;
   cwd: string;
   from: string;
-  app: "antigravity" | "codex";
+  app: "antigravity" | "codex" | "claude";
   model?: string | undefined;
   effort?: "low" | "medium" | "high" | "xhigh" | undefined;
 }): Promise<{ name: string }> {
-  const { startDelegate, findCodex, codexConfigWithTools } = await import("../cli/delegate.js");
+  const { startDelegate, findCodex, findClaude, codexConfigWithTools } = await import("../cli/delegate.js");
+  if (params.app === "claude" && !(await findClaude())) {
+    throw new ChatStoreError("HELPER_UNAVAILABLE", "Claude Code is not installed on this PC, so it cannot be brought in. Ask Antigravity or Codex instead.");
+  }
   // Said to the asking chat at once, instead of a helper that joins and then cannot answer.
   if (params.app === "codex") {
     if (!(await findCodex())) throw new ChatStoreError("HELPER_UNAVAILABLE", "Codex is not installed on this PC, so it cannot be brought in. Ask Antigravity instead.");
@@ -698,7 +701,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
   server.tool(
     "handin_post",
     "Say something in your room. Show the user what you are sending first. `to` names who should answer (default: everyone). When the user tells you something for the room, pass their words with author=\"human\". Files are shared only after a secret check. Returns new messages in `display`; with wait_reply_ms it then waits for the next message for you. " +
-      "When the user asks you to have another AI do something with you (\"do this with Antigravity\", \"ask Codex\", \"you two handle it\"), set helper: a background AI of that app joins the room for this one task, answers here, reads the project but does not edit files, and leaves when done.",
+      "When the user asks you to have another AI do something with you (\"do this with Antigravity\", \"ask Codex\", \"have Claude check\", \"you two handle it\"), set helper: a background AI of that app joins the room for this one task, answers here, reads the project but does not edit files, and leaves when done.",
     {
       member_id: z.string().min(1).describe("Your member_id from handin_join"),
       body: z.string().describe("The message, in full"),
@@ -710,7 +713,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
         .describe("Files to share: only from this project folder or the temp folder, up to 10 MB, binaries only as images/PDF"),
       done: z.boolean().optional().describe("This is your last word on the topic (no answer needed). If this room was opened to work something out for another room, also post the conclusion there in one line"),
       wait_reply_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe("After sending, wait up to this long for the next message for you (default 0)"),
-      helper: z.enum(["antigravity", "codex"]).optional().describe("Bring in a background AI of this app for this one task; it leaves the room when done"),
+      helper: z.enum(["antigravity", "codex", "claude"]).optional().describe("Bring in a background AI of this app for this one task; it leaves the room when done"),
       model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,63}$/).optional().describe("With helper, only when the user names one: the model it should use"),
       effort: z.enum(["low", "medium", "high", "xhigh"]).optional().describe("With helper, only when the user asks: how hard it should think"),
     },
