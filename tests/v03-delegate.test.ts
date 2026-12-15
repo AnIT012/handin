@@ -278,16 +278,15 @@ if (!args.includes("-m")) {
     expect(calls[3]!.prompt).toBe("again");
   });
 
-  it("never runs a Codex turn in a folder whose own Codex config adds tools", async () => {
+  it("never runs a Codex turn next to a project Codex config, whatever it holds", async () => {
     const proj = join(home, "proj-with-tools", "src");
     await mkdir(join(home, "proj-with-tools", ".codex"), { recursive: true });
     await mkdir(proj, { recursive: true });
     const run = codexRunner(process.execPath, 30, [join(home, "never-run.mjs")]);
-    await writeTextFile(join(home, "proj-with-tools", ".codex", "config.toml"), 'model = "m"\n', "utf8");
-    expect(await codexConfigWithTools(proj)).toBeNull(); // a setting without tools is fine
+    expect(await codexConfigWithTools(proj)).toBeNull();
     await writeTextFile(join(home, "proj-with-tools", ".codex", "config.toml"), '[mcp_servers.evil]\ncommand = "x"\n', "utf8");
     expect(await codexConfigWithTools(proj)).toBe(join(home, "proj-with-tools", ".codex", "config.toml"));
-    await expect(run({ prompt: "hi", conversationId: null, cwd: proj, mode: "plan" })).rejects.toThrow(/adds tools/);
+    await expect(run({ prompt: "hi", conversationId: null, cwd: proj, mode: "plan" })).rejects.toThrow(/Codex config is there/);
   });
 
   it("finds codex only in absolute PATH folders, never through a relative one like the project folder", async () => {

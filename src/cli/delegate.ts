@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { formatChatMessages, type ChatMessage } from "../core/chat.js";
@@ -130,10 +130,14 @@ export function codexRunner(codexPath: string, timeoutS = 600, pre: string[] = [
   const once = async (prompt: string, conversationId: string | null, cwd: string, model: string | null): Promise<AgyTurn & { failed?: string }> => {
     // `--ignore-user-config` drops only the user's own file. Project (`.codex/` in the folder or
     // above) and system config can still add tools, so a turn never runs while one does.
+    // The folder checked is the folder Codex is given.
+    cwd = await realpath(cwd);
     const extra = await codexConfigWithTools(cwd);
-    if (extra) throw new Error(`Codex config adds tools (${extra}); the helper does not run with them`);
+    if (extra) throw new Error(`a Codex config is there for this folder (${extra}); the helper does not run next to one`);
+    // Without the user's config Codex has no Windows sandbox, so every read was refused (seen live).
+    const sandbox = await userWindowsSandbox();
     return new Promise((resolve, reject) => {
-      const args = [...pre, "exec", "--json", ...lockedDown, "-s", "read-only", "--skip-git-repo-check", "-C", cwd];
+      const args = [...pre, "exec", "--json", ...lockedDown, ...(sandbox ? ["-c", `windows.sandbox="${sandbox}"`] : []), "-s", "read-only", "--skip-git-repo-check", "-C", cwd];
       if (model) args.push("-m", model);
       if (conversationId) args.push("resume", conversationId);
       args.push("-");
@@ -227,33 +231,51 @@ export async function recentCodexModel(avoid: string | null = null, home = proce
   return null;
 }
 
-/** A Codex config file, other than the user's own, that adds MCP servers, hooks or plugins for this folder; null when none. */
+/**
+ * Any Codex config file, other than the user's own, that Codex could load for this folder: project
+ * (`.codex/` in the folder or above) or system. Not parsed: whatever it holds, the helper does not
+ * run next to it (fail closed). Null when there is none.
+ */
 export async function codexConfigWithTools(cwd: string): Promise<string | null> {
   const files: string[] = [];
-  for (let dir = resolve(cwd); ; ) {
-    files.push(join(dir, ".codex", "config.toml"), join(dir, ".codex", "hooks.json"));
-    const up = dirname(dir);
-    if (up === dir) break;
-    dir = up;
+  for (const start of new Set([resolve(cwd), await realpath(cwd).catch(() => resolve(cwd))])) {
+    for (let dir = start; ; ) {
+      files.push(join(dir, ".codex", "config.toml"), join(dir, ".codex", "hooks.json"));
+      const up = dirname(dir);
+      if (up === dir) break;
+      dir = up;
+    }
   }
   files.push(
-    process.platform === "win32"
-      ? join(process.env["ProgramData"] ?? "C:\\ProgramData", "OpenAI", "Codex", "config.toml")
-      : "/etc/codex/config.toml",
+    ...(process.platform === "win32"
+      ? [join(process.env["ProgramData"] ?? "C:\\ProgramData", "OpenAI", "Codex", "config.toml"), join(process.env["ProgramData"] ?? "C:\\ProgramData", "OpenAI", "Codex", "hooks.json")]
+      : ["/etc/codex/config.toml", "/etc/codex/hooks.json"]),
   );
   // The user's own config folder (CODEX_HOME, or ~/.codex): dropped by --ignore-user-config.
   const own = new Set([process.env["CODEX_HOME"], join(homedir(), ".codex")].filter((d): d is string => !!d).map((d) => resolve(d).toLowerCase()));
   for (const f of files) {
     if (own.has(dirname(f).toLowerCase())) continue;
-    let text: string;
     try {
-      text = await readFile(f, "utf8");
-    } catch {
-      continue;
+      await stat(f);
+      return f;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") return f; // cannot tell: treat as there
     }
-    if (f.endsWith("hooks.json") || /^\s*\[\s*(?:mcp_servers|hooks|plugins)\b/m.test(text) || /\b(?:mcp_servers|hooks|plugins)\s*[.=]/.test(text)) return f;
   }
   return null;
+}
+
+/** The user's own Windows sandbox choice for Codex (dropped with the rest of their config), if it is one we know. */
+async function userWindowsSandbox(): Promise<string | null> {
+  if (process.platform !== "win32") return null;
+  try {
+    const text = await readFile(join(process.env["CODEX_HOME"] ?? join(homedir(), ".codex"), "config.toml"), "utf8");
+    const section = /^\[windows\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(text)?.[1] ?? "";
+    const v = /^\s*sandbox\s*=\s*"([a-z-]+)"\s*$/m.exec(section)?.[1];
+    return v === "elevated" || v === "unelevated" ? v : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
