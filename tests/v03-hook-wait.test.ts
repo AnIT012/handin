@@ -253,6 +253,40 @@ describe("handin hook-wait", () => {
     expect((JSON.parse(out) as Json)["decision"]).toBe("block");
   });
 
+  it("shows the room it reads right away only while its Stop hook holds the turn, and says so to whoever posts", async () => {
+    const { anti, a, b } = await twoChats();
+    const { memberReach } = await import("../src/cli/presence.js");
+    const { openGroupRoom } = await import("../src/store/chat-store.js");
+    const { roomDir } = await openGroupRoom(a["member_id"] as string);
+    const me = a["member_id"] as string;
+    expect(await memberReach(roomDir, me, Date.now())).toBe("next_input");
+    // Not held: the posting side hears that Claude only sees it at its next message.
+    const before = (await anti("handin_post", { member_id: b["member_id"], body: "fyi", to: ["Claude"], done: true })) as Json;
+    expect(String(before["say_to_user"])).toContain("Claude will see this when you next type in that chat");
+    const waiting = runHookWait({
+      client: "claude-code",
+      stdinText: JSON.stringify({ session_id: "s-reach", transcript_path: await transcriptWith(me) }),
+      maxWaitMs: 5000,
+      pollMs: 50,
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(await memberReach(roomDir, me, Date.now())).toBe("listening");
+    const held = (await anti("handin_post", { member_id: b["member_id"], body: "now?", to: ["Claude"] })) as Json;
+    expect(String(held["say_to_user"] ?? "")).not.toContain("next type");
+    await waiting;
+    expect(await memberReach(roomDir, me, Date.now())).toBe("next_input");
+    // A marker left behind (wait ran out, or the hook process died) does not count.
+    const { markListening } = await import("../src/cli/presence.js");
+    await markListening(roomDir, me, Date.now() - 1);
+    expect(await memberReach(roomDir, me, Date.now())).toBe("next_input");
+    await writeFile(join(roomDir, "listening", `${me}.json`), JSON.stringify({ until: Date.now() + 60_000, pid: 2 ** 30 }), "utf8");
+    expect(await memberReach(roomDir, me, Date.now())).toBe("next_input");
+    // A chat that is never held (Codex, Antigravity) is never shown as reading right away.
+    const codex = runHookWait({ client: "codex", stdinText: JSON.stringify({ session_id: "s-cx", transcript_path: await transcriptWith(b["member_id"] as string) }), maxWaitMs: 2000, pollMs: 50 });
+    await codex;
+    expect(await memberReach(roomDir, b["member_id"] as string, Date.now())).toBe("next_input");
+  });
+
   it("lets a chat stop at once when it is not in any room", async () => {
     await twoChats();
     const started = Date.now();

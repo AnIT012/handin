@@ -1,3 +1,4 @@
+import { memberReach, type MemberReach } from "./presence.js";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { type FSWatcher } from "node:fs";
@@ -35,6 +36,8 @@ export interface ViewMember {
   chat_title: string | null;
   active: boolean;
   last_activity: number;
+  /** How a message reaches it now; the last activity time is only a footnote to this. */
+  reach: MemberReach;
 }
 
 export interface ViewMessage {
@@ -89,6 +92,7 @@ async function memberViews(roomDir: string, proj: ChatProjection, nowMs: number)
       chat_title: m.chat_title,
       active: nowMs - last < ACTIVE_WINDOW_MS,
       last_activity: last,
+      reach: await memberReach(roomDir, m.member_id, nowMs),
     });
   }
   return out;
@@ -538,6 +542,8 @@ export const VIEW_SCRIPT = `
     live: "\\u81ea\\u52d5\\u3067\\u66f4\\u65b0\\u4e2d",
     reconnecting: "\\u3064\\u306a\\u304e\\u76f4\\u3057\\u3066\\u3044\\u307e\\u3059",
     connecting: "\\u3064\\u306a\\u3044\\u3067\\u3044\\u307e\\u3059",
+    reach: { listening: "\\u3059\\u3050\\u8aad\\u307f\\u307e\\u3059", background: "\\u88cf\\u3067\\u5f85\\u6a5f\\u4e2d", next_input: "\\u6b21\\u306b\\u8a71\\u3057\\u304b\\u3051\\u305f\\u6642\\u306b\\u5c4a\\u304d\\u307e\\u3059" },
+    seen: function (a) { return "\\u6700\\u7d42\\u78ba\\u8a8d " + a; },
     activeNow: "\\u3044\\u307e\\u52d5\\u3044\\u3066\\u3044\\u307e\\u3059",
     idle: "\\u6b62\\u307e\\u3063\\u3066\\u3044\\u307e\\u3059",
     wake: "\\u547c\\u3073\\u623b\\u3059",
@@ -568,6 +574,8 @@ export const VIEW_SCRIPT = `
     closedRoom: "This room is closed",
     closedAgo: function (a) { return "Closed " + a; },
     live: "Updating live", reconnecting: "Reconnecting", connecting: "Connecting",
+    reach: { listening: "Reads right away", background: "Standing by in the background", next_input: "Gets it when you next type in its chat" },
+    seen: function (a) { return "last seen " + a; },
     activeNow: "Active", idle: "Idle", wake: "Wake",
     close: "Close room",
     closeAsk: function (c) { return "Close " + c + " for everyone? The AIs in it stop waiting."; },
@@ -718,7 +726,10 @@ export const VIEW_SCRIPT = `
       var context = [m.project, m.chat_title].filter(function (x) { return x; }).join(" \\u00b7 ");
       if (context) text.appendChild(el("span", "member-context", context));
       row.appendChild(text);
-      row.appendChild(el("span", "member-state" + (m.active ? " on" : ""), m.active ? T.activeNow : T.idle));
+      var stateBox = el("span", "member-state" + (m.reach === "next_input" ? "" : " on"));
+      stateBox.appendChild(el("span", "reach", T.reach[m.reach] || T.reach.next_input));
+      stateBox.appendChild(el("span", "seen", T.seen(T.ago(Date.now() - m.last_activity))));
+      row.appendChild(stateBox);
       if (!m.active && !room.closed) {
         var wake = el("button", "wake", T.wake);
         wake.setAttribute("type", "button");
@@ -898,6 +909,8 @@ header.top-wrap { border-bottom:1px solid var(--line); }
 .people { max-width:760px; width:100%; margin:0 auto; padding:4px 20px 12px; border-bottom:1px solid var(--line); }
 .member { display:flex; align-items:center; gap:10px; padding:8px 0; }
 .member + .member { border-top:1px solid var(--line); }
+.member-state { display:flex; flex-direction:column; align-items:flex-end; gap:2px; text-align:right; flex:none; }
+.member-state .seen { font-size:12px; font-weight:400; color:var(--sub); }
 .member .face { width:28px; height:28px; line-height:24px; font-size:12px; margin:0; }
 .member-text { min-width:0; flex:1; display:flex; flex-direction:column; }
 .member-name { font-size:15px; font-weight:700; }

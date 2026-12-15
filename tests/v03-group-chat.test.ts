@@ -341,7 +341,8 @@ describe("v0.3 user-facing text: plain words, no internal ids", () => {
     const last = await anti.call("handin_post", { member_id: a.json.member_id, body: "verified", done: true });
     expect(last.json.display).toContain("**Antigravity → everyone** · final");
     expect(last.json.display).toContain("the AIs are waiting for you to say something");
-    expect(last.json.say_to_user).toBe(`The AIs in ${code} have paused and are waiting for you.`);
+    expect(last.json.say_to_user).toContain(`The AIs in ${code} have paused and are waiting for you.`);
+    expect(last.json.say_to_user).toContain("will see this when you next type in that chat"); // added, not replacing
 
     const blocked = await claude.call("handin_post", { member_id: c.json.member_id, body: "one more" });
     expect(blocked.json.say_to_user).toBe("The AIs have paused and are waiting for you to say something.");

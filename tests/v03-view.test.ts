@@ -197,7 +197,7 @@ describe("which project and chat each AI is in", () => {
     expect(b.json["ok"]).toBe(true);
     expect((await callGroupTool("handin_rooms", { query: "shop" })).json["rooms"].map((r: { code: string }) => r.code)).toEqual([other.json["code"]]);
     const room = JSON.parse((await raw(port, `/api/rooms/${encodeURIComponent(code)}`, { headers: { "x-handin-token": view.token } })).body).room;
-    expect(room.members[0]).toMatchObject({ project: "my-app", chat_title: "Fix login bug" });
+    expect(room.members[0]).toMatchObject({ project: "my-app", chat_title: "Fix login bug", reach: "next_input" });
   });
 
   it("falls back to the current folder's name, but never to home, system or app folders", () => {

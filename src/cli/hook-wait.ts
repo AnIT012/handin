@@ -1,3 +1,4 @@
+import { clearListening, markListening } from "./presence.js";
 import { createHash, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { open, stat } from "node:fs/promises";
@@ -449,6 +450,10 @@ export async function runHookWait(params: {
     }
     const deadline = Date.now() + maxWaitMs;
     const pollMs = params.pollMs ?? 1000;
+    // Shown to the room as "reads right away" only while this hook really holds the turn.
+    const marked = maxWaitMs > 0 ? watched.map((w) => ({ roomDir: w.roomDir, memberId: w.memberId })) : [];
+    for (const m of marked) await markListening(m.roomDir, m.memberId, deadline);
+    try {
     for (;;) {
       for (let k = 0; k < watched.length; k++) {
         const w = watched[k]!;
@@ -480,6 +485,9 @@ export async function runHookWait(params: {
       }
       if (Date.now() >= deadline) return stop;
       await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())) || 1);
+    }
+    } finally {
+      for (const m of marked) await clearListening(m.roomDir, m.memberId);
     }
   } catch {
     return stop;

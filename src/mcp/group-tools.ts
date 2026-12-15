@@ -383,6 +383,8 @@ function buildReadResult(params: {
   status: string;
   top?: string;
   sayToUser?: string;
+  /** Said after whatever else is said to the user (does not replace "paused" or "closed"). */
+  sayAlso?: string;
 }) {
   const code = formatCode(params.meta.short_code);
   const replyExpected = params.unread.some((m) => expectsReplyFrom(m, params.member));
@@ -394,12 +396,17 @@ function buildReadResult(params: {
 
   const left = remainingAiTurns(params.projection, params.meta.policy);
   const say =
-    params.sayToUser ??
-    (params.projection.closed
-      ? `Room ${code} has been closed.`
-      : left === 0
-        ? `The AIs in ${code} have paused and are waiting for you.`
-        : undefined);
+    [
+      params.sayToUser ??
+        (params.projection.closed
+          ? `Room ${code} has been closed.`
+          : left === 0
+            ? `The AIs in ${code} have paused and are waiting for you.`
+            : undefined),
+      params.sayAlso,
+    ]
+      .filter((x) => !!x)
+      .join(" ") || undefined;
 
   return {
     ok: true,
@@ -792,6 +799,9 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
             ...(userText ? { say_to_user: userText } : {}),
           });
         }
+        const { memberReach } = await import("../cli/presence.js");
+        const reachBefore = new Map<string, string>();
+        for (const m of activeMembers(projection)) reachBefore.set(m.member_id, await memberReach(roomDir, m.member_id, Date.now()));
         const afterPost = await appendChatEvent(roomDir, meta, plan.value);
         const sent = afterPost.messages.find((m) => m.message_id === plan.value.message_id)!;
 
@@ -803,6 +813,16 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
           pollMs: DEFAULT_POLL_MS,
         });
         const me = res.projection.members[args.member_id] ?? member;
+        // Said plainly at send time: who will not see this until the user types in their chat.
+        // Measured before the post landed: a held chat wakes on it and stops listening at once.
+        const later = activeMembers(res.projection)
+          .filter((m) => m.member_id !== args.member_id && isAddressedTo(sent, m) && reachBefore.get(m.member_id) === "next_input")
+          .map((m) => m.name);
+        const one = later.length === 1;
+        const laterNote = later.length
+          ? `${later.join(", ")} will see this when you next type in ${one ? "that chat" : "those chats"}; ${one ? "it does" : "they do"} not read the room by ${one ? "itself" : "themselves"}.`
+          : null;
+        const notes = [helperNote, laterNote].filter((x): x is string => !!x);
         const status = res.projection.closed
           ? "room_closed"
           : res.unread.length > 0
@@ -818,8 +838,9 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
             member: me,
             unread: res.unread,
             status,
-            top: formatChatMessage(sent, code) + (helperNote ? `\n\n(${helperNote})` : ""),
+            top: formatChatMessage(sent, code) + notes.map((n) => `\n\n(${n})`).join(""),
             ...(helperNote ? { sayToUser: helperNote } : {}),
+            ...(laterNote ? { sayAlso: laterNote } : {}),
           }),
           sent_seq: sent.seq,
         });
