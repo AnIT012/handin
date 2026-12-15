@@ -679,6 +679,29 @@ describe("wiring the Stop hook", () => {
     expect(twice["model"]).toBe("x");
   });
 
+  it("adds only the hook before each message unless asked for the Stop hook, and keeps a Stop hook added earlier", async () => {
+    const fakeHome = await mkdtemp(join(tmpdir(), "handin-autowait-"));
+    try {
+      const cmd = hookCommand("node", "/x/cli.js", "claude-code");
+      const res = await wireStopHook("claude-code", cmd, { home: fakeHome, stop: false });
+      const plain = JSON.parse(await readFile(res.configPath, "utf8")) as { hooks: Record<string, unknown> };
+      expect(plain.hooks["UserPromptSubmit"]).toBeDefined();
+      expect(plain.hooks["Stop"]).toBeUndefined();
+      await wireStopHook("claude-code", cmd, { home: fakeHome, stop: true });
+      await wireStopHook("claude-code", cmd, { home: fakeHome, stop: false }); // a later plain setup
+      const kept = JSON.parse(await readFile(res.configPath, "utf8")) as { hooks: Record<string, unknown> };
+      expect(JSON.stringify(kept.hooks["Stop"])).toContain("hook-wait");
+      const anti = hookCommand("node", "/x/cli.js", "antigravity");
+      const a0 = upsertAntigravityStopHook({}, anti, { stop: false }) as Record<string, Record<string, unknown>>;
+      expect(Object.values(a0)[0]!["Stop"]).toBeUndefined();
+      expect(Object.values(a0)[0]!["PreInvocation"]).toBeDefined();
+      const a1 = upsertAntigravityStopHook(upsertAntigravityStopHook({}, anti), anti, { stop: false }) as Record<string, Record<string, unknown>>;
+      expect(Object.values(a1)[0]!["Stop"]).toBeDefined();
+    } finally {
+      await rm(fakeHome, { recursive: true, force: true });
+    }
+  });
+
   it("writes Codex's hooks.json in Claude Code's shape, with its own command and a short timeout", async () => {
     const fakeHome = await tempDir("handin-fake-home-");
     const codexCmd = hookCommand("C:\\node\\node.exe", "C:\\x\\dist\\cli\\index.js", "codex");

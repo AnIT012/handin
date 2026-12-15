@@ -84,8 +84,8 @@ function printHelp(): void {
   console.log(`handin — zero-browser, local-first group chat MCP & CLI for AI chats
 
 Usage:
-  npx handin [--verbose]     One-time setup: auto-wire installed AI apps (Claude, Antigravity, Cursor, Codex)
-  handin init [--wire <all|none|id,id>] [--agents-md] [--dir <path>] [--dry-run]
+  npx handin [--verbose] [--auto-wait]   One-time setup: auto-wire installed AI apps (Claude, Antigravity, Cursor, Codex); --auto-wait also adds the Stop hook (wait for the room after each turn)
+  handin init [--wire <all|none|id,id>] [--agents-md] [--dir <path>] [--auto-wait] [--dry-run]
   handin rooms [--dir <path>] [--json]
   handin status [<#CODE|path>] [--json]
   handin close [<#CODE|path>] [--reason <text>]
@@ -214,6 +214,7 @@ async function wireDetectedClients(
   wireArg: string,
   dryRun: boolean,
   quiet = false,
+  autoWait = false,
 ): Promise<string[]> {
   const detected = await detectClients();
   const log = (line: string) => {
@@ -261,12 +262,14 @@ async function wireDetectedClients(
     log(`Wired ${c.label} -> ${res.configPath}${suffix}`);
     for (const p of res.alsoWritten) log(`  + also ${p}`);
     wired.push(c.label);
-    // Apps with a Stop hook wait for the room after each turn instead of polling.
+    // Every app gets the hook before each message (the room's unread messages come with it). The Stop
+    // hook (wait for the room after each turn) only with --auto-wait: one path for every app by default,
+    // with fewer ways to fail; a Stop hook added earlier is kept as it is.
     if ((HOOK_CLIENTS as readonly string[]).includes(c.id) && process.env["HANDIN_NO_HOOK"] !== "1") {
       const id = c.id as HookClientId;
       try {
-        const hook = await wireStopHook(id, hookCommand(process.execPath, cliEntry, id), { dryRun });
-        log(`  + waits for the room after each turn (${hook.configPath})`);
+        const hook = await wireStopHook(id, hookCommand(process.execPath, cliEntry, id), { dryRun, stop: autoWait });
+        log(autoWait ? `  + room messages arrive with your next message, and it waits for the room after each turn (${hook.configPath})` : `  + room messages arrive with your next message (${hook.configPath})`);
       } catch (e) {
         log(`  (could not add the wait hook: ${e instanceof Error ? e.message : String(e)})`);
       }
@@ -375,7 +378,7 @@ async function cmdHqRun(parsed: ParsedArgs): Promise<void> {
 async function cmdZeroSetup(parsed: ParsedArgs): Promise<void> {
   const dryRun = boolFlag(parsed, "dry-run");
   const verbose = boolFlag(parsed, "verbose");
-  const wired = await wireDetectedClients("all", dryRun, !verbose);
+  const wired = await wireDetectedClients("all", dryRun, !verbose, boolFlag(parsed, "auto-wait"));
   if (boolFlag(parsed, "agents-md") && !dryRun) {
     const dir = resolve(strFlag(parsed, "dir") ?? process.cwd());
     const res = await upsertAgentsMdSnippet(dir, basename(dir));
@@ -397,7 +400,7 @@ async function cmdInit(parsed: ParsedArgs): Promise<void> {
     const { roomDir, meta } = await initRoom(dir, { name });
     console.log(`Initialized handin session #${meta.short_code ?? "ROOM"} ('${meta.name}') at ${roomDir}`);
   }
-  await wireDetectedClients(wireArg, dryRun);
+  await wireDetectedClients(wireArg, dryRun, false, boolFlag(parsed, "auto-wait"));
 
   if (boolFlag(parsed, "agents-md") && !dryRun) {
     const res = await upsertAgentsMdSnippet(dir, name);

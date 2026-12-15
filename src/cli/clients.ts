@@ -341,13 +341,17 @@ export function upsertClaudeStopHook(
   doc: Record<string, unknown>,
   command: string,
   client: "claude-code" | "codex" = "claude-code",
+  options: { stop?: boolean } = {},
 ): Record<string, unknown> {
   const hooks = doc["hooks"] && typeof doc["hooks"] === "object" ? { ...(doc["hooks"] as Record<string, unknown>) } : {};
-  hooks["Stop"] = withOurHook(hooks["Stop"], (c) => isOurHookCommand(c, client), {
-    type: "command",
-    command,
-    timeout: HOOK_TIMEOUT_S[client],
-  });
+  // Without `stop`, a Stop hook handin added earlier is left as it is (neither added nor removed).
+  if (options.stop !== false) {
+    hooks["Stop"] = withOurHook(hooks["Stop"], (c) => isOurHookCommand(c, client), {
+      type: "command",
+      command,
+      timeout: HOOK_TIMEOUT_S[client],
+    });
+  }
   hooks["UserPromptSubmit"] = withOurHook(hooks["UserPromptSubmit"], (c) => isOurPromptCommand(c, client), {
     type: "command",
     command: command.replace(/\bhook-wait\b/, "hook-prompt"),
@@ -357,14 +361,21 @@ export function upsertClaudeStopHook(
 }
 
 /** Adds (or refreshes) our named hooks in Antigravity's hooks.json: Stop, and PreInvocation for the rooms' unread messages. */
-export function upsertAntigravityStopHook(doc: Record<string, unknown>, command: string): Record<string, unknown> {
+export function upsertAntigravityStopHook(
+  doc: Record<string, unknown>,
+  command: string,
+  options: { stop?: boolean } = {},
+): Record<string, unknown> {
+  const ours = doc[ANTIGRAVITY_HOOK_NAME];
+  const keptStop = ours && typeof ours === "object" ? (ours as Record<string, unknown>)["Stop"] : undefined;
+  const stop = options.stop !== false ? [{ type: "command", command, timeout: HOOK_TIMEOUT_S.antigravity }] : keptStop;
   return {
     ...doc,
     [ANTIGRAVITY_HOOK_NAME]: {
       PreInvocation: [
         { type: "command", command: command.replace(/\bhook-wait\b/, "hook-prompt"), timeout: PROMPT_HOOK_TIMEOUT_S },
       ],
-      Stop: [{ type: "command", command, timeout: HOOK_TIMEOUT_S.antigravity }],
+      ...(stop ? { Stop: stop } : {}),
     },
   };
 }
@@ -378,7 +389,7 @@ export interface HookWireResult {
 export async function wireStopHook(
   client: HookClientId,
   command: string,
-  options: { home?: string; dryRun?: boolean; nowMs?: number } = {},
+  options: { home?: string; dryRun?: boolean; nowMs?: number; stop?: boolean } = {},
 ): Promise<HookWireResult> {
   const configPath = hookConfigPath(client, options.home ?? homedir());
   const nowMs = options.nowMs ?? Date.now();
@@ -389,7 +400,8 @@ export async function wireStopHook(
     if (raw.trim().length > 0) doc = JSON.parse(raw) as Record<string, unknown>;
   }
   // Codex reads the same hooks.json shape as Claude Code's settings (events, matcher groups, handlers).
-  const next = client === "antigravity" ? upsertAntigravityStopHook(doc, command) : upsertClaudeStopHook(doc, command, client);
+  const pick = { stop: options.stop !== false };
+  const next = client === "antigravity" ? upsertAntigravityStopHook(doc, command, pick) : upsertClaudeStopHook(doc, command, client, pick);
   if (options.dryRun) return { client, configPath, backupPath: null };
 
   await mkdir(dirname(configPath), { recursive: true });
