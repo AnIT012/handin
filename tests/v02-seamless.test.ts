@@ -23,7 +23,7 @@ function parseToolJson(res: { content: unknown }): Record<string, unknown> {
 
 async function createInMemoryAgent(defaultRoomDir: string, name: string) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const server = createHandinMcpServer({ defaultRoomDir });
+  const server = createHandinMcpServer({ defaultRoomDir, toolset: "legacy" });
   const client = new Client({ name, version: "0.2.0" });
   await server.connect(serverTransport);
   await client.connect(clientTransport);
@@ -39,7 +39,7 @@ afterEach(async () => {
   else process.env["HANDIN_HOME"] = prevHandinHome;
   while (tempDirs.length > 0) {
     const d = tempDirs.pop();
-    if (d) await rm(d, { recursive: true, force: true });
+    if (d) await rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -195,6 +195,7 @@ describe("Quota-saving handoff, session memory resume vs new_session, and instan
     const [ct, st] = InMemoryTransport.createLinkedPair();
     const server = createHandinMcpServer({
       defaultRoomDir: dir,
+      toolset: "legacy",
       directInvoker: async (req) => {
         calls += 1;
         seenResumeIds.push(req.resumeConversationId);

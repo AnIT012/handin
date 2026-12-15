@@ -83,7 +83,7 @@ function sanitizeSegment(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "item";
 }
 
-async function atomicWriteFile(dest: string, data: string | Buffer): Promise<void> {
+export async function atomicWriteFile(dest: string, data: string | Buffer): Promise<void> {
   const tmp = `${dest}.${process.pid}.${nextUlid()}.tmp`;
   await writeFile(tmp, data);
   const delays = [25, 50, 100, 200, 300];

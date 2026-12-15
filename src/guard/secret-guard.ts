@@ -13,7 +13,8 @@ export interface SecretScanResult {
 const BLOCKED_FILENAME_PATTERNS: Array<{ rule: string; regex: RegExp }> = [
   { rule: "dotenv_file", regex: /(?:^|[/\\])\.env(?:\.[^/\\]+)?$/i },
   { rule: "private_key_file", regex: /(?:^|[/\\])(?:id_rsa|id_ed25519|id_ecdsa)(?:\.pub)?$|\.(?:pem|key|p12|pfx)$/i },
-  { rule: "credentials_file", regex: /(?:^|[/\\])(?:credentials\.json|secrets?\.(?:json|ya?ml|toml|env)|\.npmrc|\.netrc)$/i },
+  { rule: "credentials_file", regex: /(?:^|[/\\])(?:credentials(?:\.json)?|\.git-credentials|secrets?\.(?:json|ya?ml|toml|env)|\.npmrc|\.netrc|\.pgpass)$/i },
+  { rule: "credential_directory", regex: /(?:^|[/\\])\.(?:ssh|aws|kube|gnupg|docker|azure|gcloud)[/\\]/i },
 ];
 
 const SECRET_CONTENT_PATTERNS: Array<{ rule: string; regex: RegExp }> = [

@@ -54,6 +54,23 @@ Single decision criterion:
 
 ---
 
+## 3.1 v0.3 Group Chat (default toolset, 2026-12-15)
+
+Dogfooding v0.2 showed the partner "auto-wake" answered from a separate background process, so nothing appeared in the chat the human had open, and two chats in one folder could steal each other's baton. v0.3 replaces the 2-role baton with a group timeline.
+
+| Decision | Reason |
+|---|---|
+| Timeline of immutable events (`member_joined`, `message_posted`, `member_left`, `room_closed`) + per-member read cursors | 3+ members and human interruptions fit naturally; nothing is overwritten. |
+| `member_id` from `handin_join`, passed on every call (`mb_<CODE>_<ULID>`) | Some apps share one MCP process across conversations, so "process = chat" cannot be assumed. The code inside the id means one id always finds its room. |
+| Same display name from a different chat is refused; same `chat_ref`/`member_id` resumes | One chat = one member; separate products never mix. |
+| `to` addressing + AI turn cap (`max_rounds_per_human` x active AI members per human message) | Stops 3 AIs from answering each other forever. |
+| `author="human"` messages wake every waiting member at once | The human can interrupt from any chat. |
+| Every result returns full, untruncated `display` text to paste verbatim | The human can follow the conversation in every chat. |
+| No background auto-wake in v0.3 | Answers must come from the chat the human has open. |
+| Default storage `~/.handin-global/rooms/<CODE>/`; `.handin/rooms/<CODE>/` only with `workspace_dir` | Sync engines (Dropbox) lock files in project folders. |
+
+The v0.2 baton tools stay available with `HANDIN_TOOLSET=legacy` for existing sessions.
+
 ## 4. Measured Values
 
 - `handin` on `registry.npmjs.org`: **FREE (`HTTP 404`, verified 2026-12-15)**.

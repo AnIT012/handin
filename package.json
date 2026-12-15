@@ -1,9 +1,32 @@
 {
   "name": "handin",
-  "version": "0.2.0",
-  "description": "Zero-browser, local-first baton-relay MCP & CLI for pairing AI chats (Claude, Antigravity, Codex, Cursor) with a 4-char code and persistent session memory.",
+  "version": "0.3.0",
+  "description": "Zero-browser, local-first group chat MCP (5 tools) & CLI connecting your open AI chats (Claude, Antigravity, Codex, Cursor) with a 4-char code and persistent memory.",
   "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "mcp",
+    "ai",
+    "claude",
+    "antigravity",
+    "codex",
+    "cursor",
+    "multi-agent",
+    "group-chat",
+    "local-first",
+    "cli"
+  ],
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "README.md",
+    "README.ja.md",
+    "docs/TROUBLESHOOTING.md",
+    "LICENSE"
+  ],
   "bin": {
     "handin": "./dist/cli/index.js"
   },
@@ -13,7 +36,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
