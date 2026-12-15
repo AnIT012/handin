@@ -308,3 +308,58 @@ describe("setup", () => {
     expect(doc["handin-wait"]["Stop"][0]["command"]).toBe(cmd);
   });
 });
+
+describe("knowing the hooks work without a test message (heartbeat)", () => {
+  const saved = { USERPROFILE: process.env["USERPROFILE"], HOME: process.env["HOME"], CODEX_HOME: process.env["CODEX_HOME"] };
+  afterEach(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  it("tells a joining Codex chat only what is missing: set up, restart, or nothing", async () => {
+    const { hookStatus } = await import("../src/cli/heartbeat.js");
+    const user = await tempDir("handin-user-");
+    process.env["USERPROFILE"] = user;
+    process.env["HOME"] = user;
+    delete process.env["CODEX_HOME"];
+    const claude = await agent();
+    expect(await hookStatus("codex")).toBe("not_set_up");
+    const first = await claude("handin_join", { name: "Codex", client: "codex" });
+    expect(first["say_to_user"]).toMatch(/run npx handin once/);
+    expect(first["hook_status"]).toBe("not_set_up");
+
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(join(user, ".codex"), { recursive: true });
+    // Someone else's hooks only: still not set up for handin.
+    await writeFile(join(user, ".codex", "hooks.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "notify-me" }] }] } }), "utf8");
+    expect(await hookStatus("codex")).toBe("not_set_up");
+    const cmd = '"node" "C:/x/dist/cli/index.js" hook-prompt --client codex';
+    await writeFile(join(user, ".codex", "hooks.json"), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: cmd }] }] } }), "utf8");
+    // Set up, but the app has not run the hooks yet.
+    const second = await claude("handin_join", { name: "Codex 2", client: "codex" });
+    expect(second["say_to_user"]).toMatch(/Restart this app once.*\/hooks/);
+
+    // A natural prompt runs the hook: from then on nothing is said, only what to expect.
+    await runHookPrompt({ client: "codex", stdinText: JSON.stringify({ session_id: "c1", prompt: "hi" }) });
+    expect(await hookStatus("codex")).toBe("ok");
+    const third = await claude("handin_join", { name: "Codex 3", client: "codex" });
+    expect(third["say_to_user"]).not.toMatch(/Restart|npx handin/);
+    expect(third["display"]).toContain("Codex gets new room messages when you next type in it");
+    // An app handin does not set hooks up for is left alone.
+    expect((await claude("handin_join", { name: "Cursor", client: "cursor" }))["hook_status"]).toBeUndefined();
+  });
+
+  it("writes the heartbeat at most once a minute", async () => {
+    const { recordHeartbeat } = await import("../src/cli/heartbeat.js");
+    const file = join(home, "heartbeat", "claude-code.json");
+    await recordHeartbeat("claude-code", Date.now());
+    const firstAt = (await stat(file)).mtimeMs;
+    await new Promise((r) => setTimeout(r, 30));
+    await recordHeartbeat("claude-code", Date.now());
+    expect((await stat(file)).mtimeMs).toBe(firstAt);
+    await recordHeartbeat("claude-code", Date.now() + 61_000);
+    expect((await stat(file)).mtimeMs).not.toBe(firstAt);
+  });
+});

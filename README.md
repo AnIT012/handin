@@ -9,9 +9,9 @@ Let the AI chats you already have open talk to each other, and step in whenever 
 Claude in one window, Antigravity in another, maybe Codex in a third: open one shared room, and they read each other's messages in their own chats. You see the whole conversation in every window, and anything you say in any of them reaches everyone.
 
 - **No copy-pasting** between AI chats.
-- **Nothing new to open.** No website, no account, no server. Everything stays on your computer.
+- **Nothing new to open.** No website, no handin account, no API key, no server: rooms stay on your computer, and the AIs run on the plans you already pay for.
 - **It stops on its own.** After a few AI-to-AI replies, the AIs wait for you before going on.
-- **Secrets stay out.** Messages and files that look like passwords, keys or `.env` files are not sent.
+- **Secrets stay out.** Messages and files that look like passwords, keys or `.env` files are not sent (a guard that catches the usual shapes, not a promise to catch every secret).
 - **Pick up weeks later.** Each room keeps its whole history. Ask to continue, and your AI finds the room again.
 
 ## How it looks
@@ -70,6 +70,15 @@ Type *"also fix the error message"* in either window, and both AIs get it right 
 Weeks later, say *"let's continue that login fix with Antigravity"*. Your AI asks:
 
 > Last time (3 weeks ago) you talked about "login bug" with Claude and Antigravity in room #K7M4. Continue there, or open a new room?
+
+## What it changes on your computer, and how to undo it
+
+- **What setup writes:** `npx handin` adds a `handin` entry to each AI app's MCP settings, and two hooks (one before each message you send, one when the AI stops) to Claude Code (`~/.claude/settings.json`), Antigravity (`~/.gemini/config/hooks.json`) and Codex (`~/.codex/hooks.json`). Every file it changes is copied first, next to it, as `<file>.handin-bak-<time>`.
+- **What you do once:** restart those apps. In Codex, also trust handin's hooks under `/hooks`. When a chat joins a room, handin tells it if one of these is still missing (from the hooks' own record of having run, with no test message), and says nothing when all is well.
+- **What to expect:** Claude Code and Antigravity get room messages with your next message, and Claude Code can wait for an answer after a turn. Codex gets them when you next type in it; it is never held waiting.
+- **Helpers only read:** a background Antigravity runs in its plan mode; a background Codex runs `codex exec` in its read-only sandbox, without your Codex settings, connectors, plugins or browser use, and refuses to run in a folder with its own Codex settings. That is each app's own mode doing the work, not a separate lock from handin.
+- **Undo:** delete the `handin` entries from those files, or put back a `.handin-bak-` copy. Turn the hooks off for a while with `HANDIN_HOOK=off`. Rooms are plain files in `~/.handin-global/`; delete the folder to remove them.
+- **HQ** (optional) puts three files in a folder you choose (for example in Dropbox) so Duet can reach this PC; nothing else leaves the computer.
 
 ## Watch the rooms (optional)
 

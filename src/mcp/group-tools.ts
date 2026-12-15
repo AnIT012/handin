@@ -634,9 +634,17 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
           say = `I'm back in room ${code}${others.length > 0 ? ` with ${names(others)}` : ""}.`;
         }
         top += notShownNote(notShown);
+        // Whether this app will get room messages by itself: from the hooks' own heartbeat, no test message.
+        const hb = await import("../cli/heartbeat.js");
+        const hookApp = hb.hookClientOf(args.client);
+        const hookState = hookApp ? await hb.hookStatus(hookApp) : null;
+        const hookLine = hookApp && hookState ? hb.hookStatusLine(hookApp, hookState) : null;
+        if (hookLine) say += ` ${hookLine}`;
+        if (hookApp === "codex" && !hookLine) top += "\n(Codex gets new room messages when you next type in it.)";
         return okJson({
           ...buildReadResult({ roomDir, meta, projection, member, unread, status, top, sayToUser: say }),
           topic: meta.topic,
+          ...(hookState ? { hook_status: hookState } : {}),
         });
       } catch (e) {
         return toErr(e, "JOIN_FAILED");
