@@ -182,14 +182,24 @@ describe("handin hook-prompt in Antigravity (PreInvocation)", () => {
     expect(out["injectSteps"]).toHaveLength(1);
     expect(Object.keys(out["injectSteps"][0])).toEqual(["systemMessage"]);
     expect(Object.keys(out["injectSteps"][0]["systemMessage"])).toEqual(["systemMessage"]);
-    expect(out["injectSteps"][0]["systemMessage"]["systemMessage"]).toContain("review is ready");
+    const notice = out["injectSteps"][0]["systemMessage"]["systemMessage"] as string;
+    // Only handin's own notice goes in as a system message, never the words a room member wrote.
+    expect(notice).not.toContain("review is ready");
+    expect(notice).toContain(a["code"]);
+    expect(notice).toContain("1 unread message");
+    expect(notice).toContain("handin_read");
   });
 
   it("adds nothing ({}) on the later model calls of a turn, when nothing is new, or on bad input", async () => {
-    const { claude, a } = await antiChat();
+    const { claude, a, b } = await antiChat();
     await claude("handin_post", { member_id: a["member_id"], body: "later", to: ["Antigravity"] });
     expect(await runHookPrompt({ client: "antigravity", stdinText: input(1) })).toBe("{}");
     expect(await runHookPrompt({ client: "antigravity", stdinText: input(0) })).not.toBe("{}");
+    // The notice marks nothing read: it comes again until the chat reads the room, then stops.
+    expect(await runHookPrompt({ client: "antigravity", stdinText: input(0) })).not.toBe("{}");
+    const antiAgent = await agent();
+    const ag = (await antiAgent("handin_read", { member_id: b["member_id"] })) as Json;
+    expect(ag["messages"][0]["body"]).toBe("later");
     expect(await runHookPrompt({ client: "antigravity", stdinText: input(0) })).toBe("{}");
     expect(await runHookPrompt({ client: "antigravity", stdinText: "nope" })).toBe("{}");
   });
