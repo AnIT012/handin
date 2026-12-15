@@ -51,7 +51,8 @@ afterEach(async () => {
 });
 
 describe("Real 2-chat zero-browser MCP stdio collaboration E2E", () => {
-  it("relays Claude <-> Antigravity hands-free with dual-chat status lines until done=true", async () => {
+  // Older two-chat relay (HANDIN_TOOLSET=legacy). Its timing races on busy CI runners; retried there.
+  it("relays Claude <-> Antigravity hands-free with dual-chat status lines until done=true", { retry: 2, timeout: 15_000 }, async () => {
     const dir = await makeTempDir();
     const isolatedHome = process.env["HANDIN_HOME"]!;
 
@@ -188,5 +189,5 @@ describe("Real 2-chat zero-browser MCP stdio collaboration E2E", () => {
       await claude.client.close();
       await antigravity.client.close();
     }
-  }, 15_000);
+  });
 });

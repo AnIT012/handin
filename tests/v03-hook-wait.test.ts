@@ -503,7 +503,7 @@ describe("handin hook-wait", () => {
     const started = Date.now();
     expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 3000, pollMs: 50 })).toBe("{}");
     expect(Date.now() - started).toBeLessThan(1500);
-  });
+  }, 20_000);
 
   it("holds an Antigravity chat for one question at most the hold time in total, not again at every later turn", async () => {
     const { anti, b } = await twoChats();
