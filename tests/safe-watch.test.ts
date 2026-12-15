@@ -16,7 +16,7 @@ describe("safeWatch", () => {
       expect(w).not.toBeNull();
       expect(() => w!.emit("error", Object.assign(new Error("EPERM"), { code: "EPERM" }))).not.toThrow();
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 

@@ -66,7 +66,7 @@ afterEach(async () => {
   else process.env["HANDIN_HOME"] = prevHome;
   while (tempDirs.length > 0) {
     const d = tempDirs.pop();
-    if (d) await rm(d, { recursive: true, force: true });
+    if (d) await rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 

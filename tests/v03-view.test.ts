@@ -25,7 +25,7 @@ afterEach(async () => {
   view = null;
   if (prevHome === undefined) delete process.env["HANDIN_HOME"];
   else process.env["HANDIN_HOME"] = prevHome;
-  await rm(home, { recursive: true, force: true });
+  await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 async function makeRoom(): Promise<string> {
