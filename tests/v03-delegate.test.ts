@@ -172,6 +172,37 @@ describe("handin delegate (background partner)", () => {
     expect(agy.calls).toHaveLength(6);
   });
 
+  it("is brought in from any chat with one post (helper), and answers that message", async () => {
+    const claude = await agent();
+    const a = await claude("handin_join", { name: "Claude", client: "claude-code" });
+    const entry = join(home, "noop.js");
+    await writeTextFile(entry, "", "utf8");
+    process.env["HANDIN_CLI_ENTRY"] = entry; // a watcher that exits at once stands in for the real one
+    try {
+      const sent = await claude("handin_post", { member_id: a["member_id"], body: "you two: check fix.diff", helper: "antigravity" });
+      expect(sent["ok"]).toBe(true);
+      expect(sent["members"]).toContain("Antigravity background");
+    } finally {
+      delete process.env["HANDIN_CLI_ENTRY"];
+    }
+    const { roomDir, projection } = await (async () => {
+      const r = await openGroupRoom(a["code"]);
+      return { roomDir: r.roomDir, projection: (await import("../src/store/chat-store.js")).loadChat(r.roomDir) };
+    })();
+    const helper = Object.values((await projection).projection.members).find((m) => m.name === "Antigravity background")!;
+    const msg = (await projection).projection.messages.find((m) => m.body === "you two: check fix.diff")!;
+    expect(msg.to).toEqual(["Antigravity background"]);
+    expect((await readDelegate(roomDir, helper.member_id))?.task).toContain("you two: check fix.diff");
+
+    const agy = fakeAgy(["fix.diff looks right."]);
+    const running = runDelegate({ memberId: helper.member_id, runAgy: agy.run, pollMs: 30 });
+    await until(() => agy.calls.length === 1);
+    expect(agy.calls[0]!.prompt).toContain("you two: check fix.diff");
+    await until(async () => (await claude("handin_read", { member_id: a["member_id"] }))["messages"]?.some?.((m: Json) => /looks right/.test(m["body"])) ?? false);
+    await claude("handin_leave", { member_id: a["member_id"], close_room: true });
+    expect(await running).toBe("gone");
+  });
+
   it("takes its seat again when started a second time, instead of a second member or an error", async () => {
     const { claude, a, p, roomDir } = await roomWithPartner();
     // A watcher that exits at once stands in for the real one.

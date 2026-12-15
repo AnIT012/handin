@@ -127,7 +127,9 @@ export function delegatePrompt(params: {
   if (params.rooms !== undefined) {
     parts.push(
       "You are the HQ: the user talks to you from their phone through Duet and cannot see the rooms on this PC. " +
-        "Tell them what the other rooms are doing when they ask, and pass work on in a few plain sentences.",
+        "Tell them what the other rooms are doing when they ask. To hand something to another room, put it on a line of its own as `@#CODE message` " +
+        "(for example `@#K7M4 Please check the login fix and answer HQ.`): handin delivers it there from a member named HQ, and answers sent to HQ come back here. " +
+        "Hand on only what the user asked for.",
     );
     parts.push(`Rooms on this PC now:\n${roomBlock(params.rooms || "(no other open rooms)")}`);
   }

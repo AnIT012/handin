@@ -145,6 +145,38 @@ describe("handin hq (Duet's window in Dropbox)", () => {
     expect((await roomMessages(hq.code)).length).toBe(1);
   });
 
+  it("hands the commander's @#CODE lines to that room as HQ, and brings answers to HQ back for Duet", async () => {
+    const claude = await agent();
+    const dbg = await claude("handin_join", { name: "Claude", client: "claude-code", topic: "[debug] token freeze" });
+    await claude("handin_post", { member_id: dbg["member_id"], body: "earlier chatter, not for HQ" });
+    const hq = await setupHq({ dir: box, cwd: home });
+    const runAgy: RunAgy = async () => ({
+      conversationId: "conv-hq",
+      response: `Passing it on.\n@${dbg["code"]} Please check the refresh timer and answer HQ.\n@${hq.code} never to itself`,
+    });
+    const running = runHq({ code: hq.code, runAgy, pollMs: 50 });
+    // Duet's own @ lines are not handed on: only the commander's.
+    await duetWrites("q.md", `ask the debug room to check the timer\n@${dbg["code"]} from Duet directly`);
+    await until(async () => (await roomMessages(dbg["code"])).some((m) => /check the refresh timer/.test(m["body"])));
+    const inDbg = await roomMessages(dbg["code"]);
+    expect(inDbg.filter((m) => m["from"] === "HQ")).toHaveLength(1);
+    expect(inDbg.some((m) => /from Duet directly/.test(m["body"]))).toBe(false);
+    expect((await roomMessages(hq.code)).filter((m) => /never to itself/.test(m["body"]))).toHaveLength(1); // only the commander's own reply
+
+    await claude("handin_post", { member_id: dbg["member_id"], body: "checked: the timer restarts now", to: ["HQ"] });
+    await claude("handin_post", { member_id: dbg["member_id"], body: "a note to everyone else", to: ["all"] });
+    await until(async () => (await readFile(join(box, "STATE.md"), "utf8")).includes("checked: the timer restarts now"));
+    const back = (await roomMessages(hq.code)).filter((m) => m["from"] === "Rooms");
+    expect(back).toHaveLength(1);
+    expect(back[0]!["body"]).toContain(`From Claude in ${dbg["code"]}`);
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await roomMessages(hq.code)).filter((m) => m["from"] === "Rooms")).toHaveLength(1); // once, and not the note to all
+
+    const duet = await agent();
+    await duet("handin_leave", { member_id: hq.duet_member_id, close_room: true });
+    expect(await running).toMatch(/commander stopped: gone/);
+  });
+
   it("takes up the same HQ again when started twice on one folder, instead of a second room", async () => {
     const first = await setupHq({ dir: box, cwd: home });
     await duetWrites("a.md", "hello");

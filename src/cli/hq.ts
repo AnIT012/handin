@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { cleanLabel, renderGroupStateMarkdown } from "../core/chat.js";
-import { countChatEvents, formatCode, listRooms, loadChat, openGroupRoom } from "../store/chat-store.js";
+import { countChatEvents, formatCode, listRooms, loadChat, openGroupRoom, readCursor, writeCursor } from "../store/chat-store.js";
+import { unreadFor } from "../core/chat.js";
 import { atomicWriteFile } from "../store/folder-store.js";
 import { callGroupTool } from "./group-cli.js";
 import { runDelegate, writeDelegate, type RunAgy } from "./delegate.js";
@@ -21,6 +22,12 @@ import { runDelegate, writeDelegate, type RunAgy } from "./delegate.js";
 
 export const DUET_NAME = "Duet";
 export const COMMANDER_NAME = "Antigravity HQ";
+/** HQ's name in the other rooms, where it passes work on and hears back. */
+export const HQ_NAME = "HQ";
+/** In HQ, who brings back what the other rooms answered. */
+export const RELAY_NAME = "Rooms";
+/** A line of the commander's reply that hands something to another room: `@#K7M4 message`. */
+const HAND_ON_RE = /^@(#[0-9A-Z]{4})\s+(.+)$/gm;
 
 export interface HqRecord {
   code: string;
@@ -30,6 +37,12 @@ export interface HqRecord {
   created_at: number;
   /** The `hq-run` watcher's process, so starting HQ again never runs two. */
   pid?: number | null;
+  /** HQ's seat in each other room it has handed work to. */
+  seats?: Record<string, string>;
+  /** HQ room messages already scanned for `@#CODE` lines. */
+  handed_through?: number;
+  /** The member in HQ that brings answers back from the other rooms. */
+  relay_member_id?: string | null;
 }
 
 const HQ_FILE = "hq.json";
@@ -295,6 +308,92 @@ export async function exportState(roomDir: string, rec: HqRecord, nowMs = Date.n
   await atomicWriteFile(join(rec.dir, "STATE.md"), `${head}\n${body}`);
 }
 
+/**
+ * Hands on what the commander addressed to other rooms (`@#CODE message` lines), from a seat
+ * named HQ in each. Only to open rooms on this PC; never to HQ itself.
+ */
+export async function handOn(roomDir: string, rec: HqRecord): Promise<HqRecord> {
+  const { projection } = await loadChat(roomDir);
+  let next = { ...rec, seats: { ...(rec.seats ?? {}) } };
+  let through = rec.handed_through ?? 0;
+  for (const m of projection.messages) {
+    if (m.seq <= through) continue;
+    through = m.seq;
+    if (m.member_id !== rec.commander_member_id) continue;
+    for (const hit of m.body.matchAll(HAND_ON_RE)) {
+      const code = hit[1]!;
+      const body = hit[2]!.trim();
+      if (code === rec.code || !body) continue;
+      let seat = next.seats[code];
+      if (seat && !(await seatOpen(seat))) seat = undefined;
+      if (!seat) {
+        const joined = await callGroupTool("handin_join", { code, name: HQ_NAME, client: "handin-hq", chat_title: "HQ (from the phone, through Duet)" });
+        if (!joined.ok) continue; // a closed or unknown room
+        seat = String(joined.json["member_id"]);
+        next.seats[code] = seat;
+        // Hears only what comes after it arrived.
+        const { roomDir: rd } = await openGroupRoom(code);
+        const { projection: p } = await loadChat(rd);
+        await writeCursor(rd, seat, p.messages.length);
+      }
+      await callGroupTool("handin_post", { member_id: seat, body, to: ["all"] });
+    }
+  }
+  next = { ...next, handed_through: through };
+  await writeHq(roomDir, next);
+  return next;
+}
+
+async function seatOpen(memberId: string): Promise<boolean> {
+  try {
+    const { roomDir } = await openGroupRoom(memberId);
+    const { projection } = await loadChat(roomDir);
+    const me = projection.members[memberId];
+    return !!me && me.left_at === null && projection.closed === null;
+  } catch {
+    return false;
+  }
+}
+
+/** Brings back into HQ what the other rooms said to HQ, so Duet sees it in STATE.md. */
+export async function bringBack(roomDir: string, rec: HqRecord): Promise<HqRecord> {
+  const seats = Object.entries(rec.seats ?? {});
+  if (seats.length === 0) return rec;
+  let next = rec;
+  for (const [code, seat] of seats) {
+    let rd: string;
+    try {
+      rd = (await openGroupRoom(seat)).roomDir;
+    } catch {
+      continue;
+    }
+    const { projection } = await loadChat(rd);
+    const me = projection.members[seat];
+    if (!me) continue;
+    const cursor = await readCursor(rd, seat);
+    const forHq = unreadFor(projection, seat, cursor).filter((m) => m.to.some((t) => t.trim().toLowerCase() === HQ_NAME.toLowerCase()));
+    const newest = projection.messages.length;
+    if (forHq.length > 0) {
+      if (!next.relay_member_id) {
+        const j = await callGroupTool("handin_join", { code: rec.code, name: RELAY_NAME, client: "handin-hq", chat_title: "answers from the other rooms" });
+        if (!j.ok) return next;
+        next = { ...next, relay_member_id: String(j.json["member_id"]) };
+        await writeHq(roomDir, next);
+      }
+      for (const m of forHq) {
+        await callGroupTool("handin_post", {
+          member_id: next.relay_member_id,
+          body: `From ${m.from} in ${code}:\n${m.body}`,
+          to: ["human"],
+          done: true,
+        });
+      }
+    }
+    await writeCursor(rd, seat, newest);
+  }
+  return next;
+}
+
 /** One round: take in Duet's files, then write the room out. */
 export async function syncHqOnce(roomDir: string, rec: HqRecord, nowMs = Date.now()): Promise<number> {
   const posted = await ingestInbox(roomDir, rec, nowMs);
@@ -315,7 +414,8 @@ export async function runHq(params: {
   const rec = await readHq(roomDir);
   if (!rec) throw new Error(`${params.code} is not an HQ room`);
   const pollMs = params.pollMs ?? 2000;
-  await writeHq(roomDir, { ...rec, pid: process.pid });
+  let state: HqRecord = { ...rec, pid: process.pid };
+  await writeHq(roomDir, state);
   let stopped = false;
   const commander = runDelegate({
     memberId: rec.commander_member_id,
@@ -333,6 +433,8 @@ export async function runHq(params: {
   while (!stopped) {
     try {
       await ingestInbox(roomDir, rec);
+      state = await handOn(roomDir, state);
+      state = await bringBack(roomDir, state);
       const count = await countChatEvents(roomDir);
       const waiting = (await inboxFiles(rec.dir, Date.now())).map((f) => f.name).join("\n");
       // Rewritten when the room changed or the inbox did, else every 10 minutes so the time shows
