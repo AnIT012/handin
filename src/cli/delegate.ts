@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 import { formatChatMessages, type ChatMessage } from "../core/chat.js";
 import { countChatEvents, formatCode, listRooms, loadChat, openGroupRoom, rewindCursor, writeCursor, type GroupRoomMeta } from "../store/chat-store.js";
 import { callGroupTool } from "./group-cli.js";
@@ -120,9 +120,32 @@ export function agyRunner(agyPath = "agy", timeoutS = 600): RunAgy {
  * `codex exec`; then it is tried once more with the model the Codex app itself last used.
  */
 export function codexRunner(codexPath: string, timeoutS = 600, pre: string[] = []): RunAgy {
-  const once = (prompt: string, conversationId: string | null, cwd: string, model: string | null): Promise<AgyTurn & { failed?: string }> =>
-    new Promise((resolve, reject) => {
-      const args = [...pre, "exec", "--json", "-s", "read-only", "--skip-git-repo-check", "-C", cwd];
+  // Every MCP server Codex would load is turned off for the helper: through handin's own tools it
+  // could otherwise post to rooms itself, and other servers reach beyond reading the project.
+  // If the list cannot be read, no turn runs (never with tools we could not check).
+  let offFlags: Promise<string[]> | null = null;
+  const mcpOff = (cwd: string): Promise<string[]> =>
+    (offFlags ??= new Promise<string[]>((resolve, reject) => {
+      const child = spawn(codexPath, [...pre, "mcp", "list", "--json"], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+      let out = "";
+      child.stdout.on("data", (c: Buffer) => (out += c.toString("utf8")));
+      child.on("error", reject);
+      child.on("close", () => {
+        try {
+          const list = JSON.parse(out) as Array<{ name?: unknown }>;
+          const names = list.map((x) => x.name).filter((n): n is string => typeof n === "string");
+          if (names.some((n) => !/^[A-Za-z0-9_-]+$/.test(n))) throw new Error("unexpected MCP server name");
+          resolve(names.flatMap((n) => ["-c", `mcp_servers.${n}.enabled=false`]));
+        } catch (e) {
+          offFlags = null;
+          reject(new Error(`could not list Codex's MCP servers: ${e instanceof Error ? e.message : String(e)}`));
+        }
+      });
+    }));
+  const once = async (prompt: string, conversationId: string | null, cwd: string, model: string | null): Promise<AgyTurn & { failed?: string }> => {
+    const off = await mcpOff(cwd);
+    return new Promise((resolve, reject) => {
+      const args = [...pre, "exec", "--json", "-s", "read-only", "--skip-git-repo-check", ...off, "-C", cwd];
       if (model) args.push("-m", model);
       if (conversationId) args.push("resume", conversationId);
       args.push("-");
@@ -161,10 +184,12 @@ export function codexRunner(codexPath: string, timeoutS = 600, pre: string[] = [
       });
       child.stdin.end(prompt, "utf8");
     });
+  };
   return async ({ prompt, conversationId, cwd }) => {
     let turn = await once(prompt, conversationId, cwd, null);
     if (turn.failed && /model/i.test(turn.failed)) {
-      const model = await recentCodexModel();
+      const refused = /'([^']+)' model/.exec(turn.failed)?.[1] ?? null;
+      const model = await recentCodexModel(refused);
       if (model) turn = await once(prompt, conversationId ?? null, cwd, model);
     }
     if (turn.failed) throw new Error(`codex: ${turn.failed}`);
@@ -172,61 +197,85 @@ export function codexRunner(codexPath: string, timeoutS = 600, pre: string[] = [
   };
 }
 
-/** The model of the newest Codex session on this PC (what the Codex app is using now), if any. */
-export async function recentCodexModel(home = process.env["CODEX_HOME"] ?? join(homedir(), ".codex")): Promise<string | null> {
-  const newest = async (dir: string): Promise<string | null> => {
+/**
+ * The model of the newest Codex session on this PC that used another model than `avoid` (the one
+ * just refused): what the Codex app itself is using now. Seen live: the newest session can be a
+ * refused `codex exec` run, so that model is skipped.
+ */
+export async function recentCodexModel(avoid: string | null = null, home = process.env["CODEX_HOME"] ?? join(homedir(), ".codex")): Promise<string | null> {
+  const sorted = async (dir: string): Promise<string[]> => {
     try {
-      const names = (await readdir(dir)).sort();
-      return names.length ? join(dir, names[names.length - 1]!) : null;
+      return (await readdir(dir)).sort().reverse();
     } catch {
-      return null;
+      return [];
     }
   };
-  let p: string | null = join(home, "sessions");
-  for (let depth = 0; depth < 3 && p; depth++) p = await newest(p); // year / month / day
-  if (!p) return null;
-  try {
-    const files = (await readdir(p)).filter((f) => f.endsWith(".jsonl"));
-    const stats = await Promise.all(files.map(async (f) => ({ f, t: (await stat(join(p!, f))).mtimeMs })));
-    stats.sort((a, b) => b.t - a.t);
-    for (const { f } of stats) {
-      const fh = await open(join(p, f), "r");
-      try {
-        const buf = Buffer.alloc(256 * 1024);
-        const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
-        const m = /"model":"([A-Za-z0-9._-]+)"/.exec(buf.subarray(0, bytesRead).toString("utf8"));
-        if (m) return m[1]!;
-      } finally {
-        await fh.close();
+  const root = join(home, "sessions");
+  let looked = 0;
+  for (const y of await sorted(root))
+    for (const m of await sorted(join(root, y)))
+      for (const d of await sorted(join(root, y, m))) {
+        const dir = join(root, y, m, d);
+        const files = (await sorted(dir)).filter((f) => f.endsWith(".jsonl"));
+        const stats = await Promise.all(files.map(async (f) => ({ f, t: (await stat(join(dir, f)).catch(() => null))?.mtimeMs ?? 0 })));
+        stats.sort((a, b) => b.t - a.t);
+        for (const { f } of stats) {
+          if (++looked > 40) return null;
+          try {
+            const fh = await open(join(dir, f), "r");
+            try {
+              const buf = Buffer.alloc(256 * 1024);
+              const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+              const hit = /"model":"([A-Za-z0-9._-]+)"/.exec(buf.subarray(0, bytesRead).toString("utf8"));
+              if (hit && hit[1] !== avoid) return hit[1]!;
+            } finally {
+              await fh.close();
+            }
+          } catch {
+            // a file that cannot be read is skipped
+          }
+        }
       }
-    }
-  } catch {
-    // no sessions to learn from
-  }
   return null;
 }
 
-/** Where the `codex` command is: HANDIN_CODEX, then PATH, then the Codex app's own copy (Windows). */
+/**
+ * Where the `codex` command is: HANDIN_CODEX, then PATH, then the Codex app's own copy (Windows).
+ * PATH is walked here, absolute folders only, so nothing in the current or project folder is ever
+ * picked up (Windows' own lookup tries the current folder first). Only a real executable is taken.
+ */
 export async function findCodex(): Promise<string | null> {
   const fromEnv = process.env["HANDIN_CODEX"]?.trim();
-  if (fromEnv) return fromEnv;
-  const run = (cmd: string, args: string[]): Promise<string> =>
-    new Promise((resolve) => {
-      const c = spawn(cmd, args, { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+  if (fromEnv) return isAbsolute(fromEnv) ? fromEnv : null;
+  const win = process.platform === "win32";
+  const file = win ? "codex.exe" : "codex";
+  for (const dir of (process.env["PATH"] ?? "").split(delimiter)) {
+    const d = dir.trim().replace(/^"|"$/g, "");
+    if (!d || !isAbsolute(d)) continue;
+    const exe = join(d, file);
+    try {
+      if ((await stat(exe)).isFile()) return exe;
+    } catch {
+      // not in this folder
+    }
+  }
+  if (win) {
+    const ps = join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const loc = await new Promise<string>((resolve) => {
+      const c = spawn(ps, ["-NoProfile", "-NonInteractive", "-Command", "(Get-AppxPackage OpenAI.Codex).InstallLocation"], {
+        cwd: homedir(),
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
       let out = "";
       c.stdout.on("data", (b: Buffer) => (out += b.toString("utf8")));
       c.on("error", () => resolve(""));
-      c.on("close", () => resolve(out.trim()));
+      c.on("close", () => resolve(out.trim().split(/\r?\n/)[0]?.trim() ?? ""));
     });
-  const onPath = (await run(process.platform === "win32" ? "where" : "which", ["codex"])).split(/\r?\n/)[0]?.trim();
-  if (onPath) return onPath;
-  if (process.platform === "win32") {
-    const loc = await run("powershell", ["-NoProfile", "-Command", "(Get-AppxPackage OpenAI.Codex).InstallLocation"]);
-    if (loc) {
+    if (loc && isAbsolute(loc)) {
       const exe = join(loc, "app", "resources", "codex.exe");
       try {
-        await stat(exe);
-        return exe;
+        if ((await stat(exe)).isFile()) return exe;
       } catch {
         // not there in this version
       }

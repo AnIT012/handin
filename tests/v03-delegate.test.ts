@@ -1,11 +1,11 @@
 import { mkdir, mkdtemp, readFile as readTextFile, rm, writeFile as writeTextFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHandinMcpServer } from "../src/index.js";
-import { codexRunner, NUDGE_PROMPT, readDelegate, runDelegate, startDelegate, writeDelegate, type RunAgy } from "../src/cli/delegate.js";
+import { codexRunner, findCodex, NUDGE_PROMPT, readDelegate, runDelegate, startDelegate, writeDelegate, type RunAgy } from "../src/cli/delegate.js";
 import { openGroupRoom } from "../src/store/chat-store.js";
 
 /**
@@ -234,6 +234,10 @@ describe("handin delegate (background partner)", () => {
       script,
       `import { appendFileSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
+if (args[0] === "mcp") {
+  console.log(JSON.stringify([{ name: "handin" }, { name: "node_repl" }]));
+  process.exit(0);
+}
 const prompt = readFileSync(0, "utf8");
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, prompt }) + "\\n");
 const ri = args.indexOf("resume");
@@ -251,6 +255,10 @@ if (!args.includes("-m")) {
     const day = join(codexHome, "sessions", "2026", "12", "15");
     await mkdir(day, { recursive: true });
     await writeTextFile(join(day, "rollout-a.jsonl"), JSON.stringify({ type: "event_msg", payload: { model: "app-model-1" } }) + "\n", "utf8");
+    // Newer, but the refused model itself (an earlier refused run): skipped.
+    const later = join(codexHome, "sessions", "2026", "12", "16");
+    await mkdir(later, { recursive: true });
+    await writeTextFile(join(later, "rollout-b.jsonl"), JSON.stringify({ type: "event_msg", payload: { model: "x" } }) + "\n", "utf8");
     process.env["CODEX_HOME"] = codexHome;
     try {
       const run = codexRunner(process.execPath, 30, [script]);
@@ -265,8 +273,38 @@ if (!args.includes("-m")) {
     expect(calls).toHaveLength(4); // each turn: refused once, then with the app's model
     for (const c of calls) expect(c.args.slice(c.args.indexOf("-s"), c.args.indexOf("-s") + 2)).toEqual(["-s", "read-only"]);
     expect(calls[1]!.args).toContain("app-model-1");
+    // Every MCP server is off for the helper (it could post to rooms through handin's own tools).
+    for (const c of calls) {
+      expect(c.args).toContain("mcp_servers.handin.enabled=false");
+      expect(c.args).toContain("mcp_servers.node_repl.enabled=false");
+    }
     expect(calls[3]!.args.slice(-3)).toEqual(["resume", "thread-1", "-"]);
     expect(calls[3]!.prompt).toBe("again");
+  });
+
+  it("finds codex only in absolute PATH folders, never through a relative one like the project folder", async () => {
+    const file = process.platform === "win32" ? "codex.exe" : "codex";
+    const real = join(home, "bin");
+    await mkdir(real, { recursive: true });
+    await writeTextFile(join(real, file), "", "utf8");
+    const prevCwd = process.cwd();
+    const prevPath = process.env["PATH"];
+    const prevCodex = process.env["HANDIN_CODEX"];
+    delete process.env["HANDIN_CODEX"];
+    await mkdir(join(home, "proj", "planted"), { recursive: true });
+    await writeTextFile(join(home, "proj", "planted", file), "", "utf8");
+    process.chdir(join(home, "proj"));
+    try {
+      process.env["PATH"] = ["planted", ".", real].join(delimiter);
+      expect(await findCodex()).toBe(join(real, file));
+      process.env["HANDIN_CODEX"] = "planted/" + file;
+      expect(await findCodex()).toBeNull(); // a relative override is refused too
+    } finally {
+      process.chdir(prevCwd);
+      process.env["PATH"] = prevPath;
+      if (prevCodex === undefined) delete process.env["HANDIN_CODEX"];
+      else process.env["HANDIN_CODEX"] = prevCodex;
+    }
   });
 
   it("a one-task helper leaves the room when it is done, or after a quiet while", async () => {
