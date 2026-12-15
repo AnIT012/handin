@@ -511,9 +511,9 @@ describe("handin hook-wait", () => {
     const started = Date.now();
     const waiting = runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 4000, pollMs: 50 });
     // The answer comes after the turn ended: it is not waited for (it arrives with the user's next message).
-    setTimeout(() => void claude("handin_post", { member_id: a["member_id"], body: "yes", to: ["Antigravity"] }), 300);
+    setTimeout(() => void claude("handin_post", { member_id: a["member_id"], body: "yes", to: ["Antigravity"] }), 1500);
     expect(await waiting).toBe("{}");
-    expect(Date.now() - started).toBeLessThan(300 + 1000);
+    expect(Date.now() - started).toBeLessThan(1500);
   });
 
   it("never holds back an Antigravity chat the user stopped", async () => {

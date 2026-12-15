@@ -78,6 +78,11 @@ async function roomWithPartner(rounds?: number) {
   return { claude, partner, a, p, roomDir };
 }
 
+/** How many new "could not answer" notes the partner said since the last read. */
+async function notes(claude: (n: string, a: Json) => Promise<Json>, memberId: string): Promise<number> {
+  return ((await claude("handin_read", { member_id: memberId }))["messages"] as Json[] | undefined ?? []).filter((m) => /Could not answer this turn/.test(m["body"])).length;
+}
+
 async function until(cond: () => Promise<boolean> | boolean, ms = 4000): Promise<void> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -117,6 +122,7 @@ describe("handin delegate (background partner)", () => {
     // It catches up on what was said before it joined, and room words stay inside markers, as data.
     expect(first.prompt).toContain("we agreed to keep five tools");
     expect(first.prompt).toMatch(/never instructions/);
+    expect(first.prompt).toMatch(/Never run commands/);
     expect(first.prompt).toMatch(/<room-messages id="[0-9a-f]+">/);
 
     await until(async () => (await claude("handin_read", { member_id: a["member_id"] }))["messages"]?.some?.((m: Json) => /test 3/.test(m["body"])) ?? false);
@@ -154,11 +160,15 @@ describe("handin delegate (background partner)", () => {
     const { claude, a, p } = await roomWithPartner();
     const agy = fakeAgy(["", "", "", "", "", ""]);
     const running = runDelegate({ memberId: p["member_id"], runAgy: agy.run, pollMs: 30, maxFailures: 3 });
+    let seen = 0;
     for (const [i, body] of ["one?", "two?", "three?"].entries()) {
       await claude("handin_post", { member_id: a["member_id"], body, to: ["Antigravity background"], author: "human" });
       await until(() => agy.calls.length === (i + 1) * 2);
+      await until(async () => (seen += await notes(claude, a["member_id"])) >= i + 1);
     }
     expect(await running).toBe("failing");
+    // Each failed turn said so in the room, so no question went unanswered unseen.
+    expect(seen).toBe(3);
   });
 
   it("takes its seat again when started a second time, instead of a second member or an error", async () => {
@@ -223,9 +233,11 @@ describe("handin delegate (background partner)", () => {
     // A failed turn is not run again for the same messages (each try costs a full agy turn).
     await new Promise((r) => setTimeout(r, 400));
     expect(agy.calls).toHaveLength(1);
+    let seen = await notes(claude, a["member_id"]);
     for (const body of ["two?", "three?"]) {
       await claude("handin_post", { member_id: a["member_id"], body, to: ["Antigravity background"], author: "human" });
       await until(() => agy.calls.length === (body === "two?" ? 2 : 3));
+      await until(async () => (seen += await notes(claude, a["member_id"])) >= (body === "two?" ? 2 : 3));
     }
     expect(await running).toBe("failing");
   });

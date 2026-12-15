@@ -12,7 +12,7 @@ import {
   type RoomLine,
   type TranscriptEvent,
 } from "./hook-transcript.js";
-import { bindSeat, forgetSeat, readSeatBinding, readWake, unclaimedPendingSeats, writeWake, type WakeRecord } from "../store/hook-seats.js";
+import { bindSeat, forgetSeat, readSeatBinding, readWake, rememberHeldSeats, unclaimedPendingSeats, writeWake, type WakeRecord } from "../store/hook-seats.js";
 
 export { memberIdsFromTranscript } from "./hook-transcript.js";
 
@@ -224,14 +224,18 @@ export async function findSeats(
   nowMs: number,
   events: TranscriptEvent[] | null = null,
 ): Promise<string[]> {
+  const chatKey = chatKeyOf(client, input);
+  // Seats remembered from before: in a long chat the calls to a room it is still in scroll out.
+  const held = chatKey ? ((await readSeatBinding(chatKey))?.held ?? []) : [];
   const out: string[] = [];
-  if (events) {
-    for (const id of memberIdsFromEvents(events)) {
-      if (!out.includes(id) && (await seatIsOpen(id))) out.push(id);
-    }
-  }
+  const add = async (id: string) => {
+    if (!out.includes(id) && (await seatIsOpen(id))) out.push(id);
+  };
+  if (events) for (const id of memberIdsFromEvents(events)) await add(id);
   const main = await findSeat(client, input, nowMs, events);
-  if (main && !out.includes(main.memberId)) out.push(main.memberId);
+  if (main) await add(main.memberId);
+  for (const id of held) await add(id);
+  if (chatKey && out.length > 0) await rememberHeldSeats(chatKey, out, nowMs);
   return out;
 }
 
@@ -391,7 +395,6 @@ export async function runHookWait(params: {
     // Every open room this chat sits in is watched (design in one, debugging in another); the seat
     // above comes first. Each seat keeps its own record of what it was woken for.
     const ids = [seat.memberId, ...(await findSeats(client, input, Date.now(), events)).filter((id) => id !== seat.memberId)];
-    const keyOf = (id: string) => (id === seat.memberId ? seat.chatKey : `${seat.chatKey}|${id}`);
     const watched: Array<{ memberId: string; roomDir: string; record: WakeRecord; lastCount: number }> = [];
     for (const id of ids) {
       try {
@@ -399,7 +402,7 @@ export async function runHookWait(params: {
         const rec =
           id === seat.memberId
             ? record
-            : ((await readWake(keyOf(id), id)) ?? { member_id: id, seq: 0, delivered: [], nag: null, at: Date.now() });
+            : ((await readWake(seat.chatKey, id)) ?? { member_id: id, seq: 0, delivered: [], nag: null, at: Date.now() });
         watched.push({ memberId: id, roomDir, record: rec, lastCount: -1 });
       } catch {
         // a room that cannot be opened is not watched
@@ -430,7 +433,7 @@ export async function runHookWait(params: {
         const check = await checkSeat(w.memberId, w.record.seq);
         if (check.kind === "wake") {
           const { kept, text, left } = fitMessages(check.messages, (m) => renderRoomMessage(m, check.roomDir, check.code));
-          await writeWake(keyOf(w.memberId), {
+          await writeWake(seat.chatKey, {
             ...w.record,
             seq: check.newest,
             delivered: kept.filter((m) => m.member_id !== w.memberId).map((m) => m.seq),

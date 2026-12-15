@@ -227,6 +227,39 @@ describe("the Stop hook with several rooms", () => {
     // Woken once for it: the next Stop does not wake for the same message again.
     expect(await runHookWait({ client: "claude-code", stdinText: stop, maxWaitMs: 400, pollMs: 50 })).toBe("");
   });
+
+  it("is not woken twice for one message when the chat then uses the other room", async () => {
+    const claude = await agent();
+    const anti = await agent();
+    const r1 = await claude("handin_join", { name: "Claude", client: "claude-code", topic: "design" });
+    const r1b = await anti("handin_join", { name: "Antigravity", client: "antigravity", code: r1["code"] });
+    const r2 = await claude("handin_join", { name: "Claude", client: "claude-code", topic: "debug" });
+    await anti("handin_join", { name: "Antigravity", client: "antigravity", code: r2["code"] });
+    await anti("handin_post", { member_id: r1b["member_id"], body: "design question", to: ["Claude"] });
+    const stopWith = async (ids: string[]) =>
+      JSON.stringify({ session_id: "s-switch", transcript_path: await transcriptWith(ids), hook_event_name: "Stop" });
+    // Used the debug room last: woken for the design question.
+    expect(JSON.parse(await runHookWait({ client: "claude-code", stdinText: await stopWith([r1["member_id"], r2["member_id"]]), maxWaitMs: 400, pollMs: 50 }))["decision"]).toBe("block");
+    // Now it used the design room last (without reading the room): no second wake for the same question.
+    expect(await runHookWait({ client: "claude-code", stdinText: await stopWith([r2["member_id"], r1["member_id"]]), maxWaitMs: 400, pollMs: 50 })).toBe("");
+  });
+
+  it("keeps watching a room whose calls scrolled out of a long chat", async () => {
+    const claude = await agent();
+    const anti = await agent();
+    const r1 = await claude("handin_join", { name: "Claude", client: "claude-code", topic: "design" });
+    const r1b = await anti("handin_join", { name: "Antigravity", client: "antigravity", code: r1["code"] });
+    const r2 = await claude("handin_join", { name: "Claude", client: "claude-code", topic: "debug" });
+    await anti("handin_join", { name: "Antigravity", client: "antigravity", code: r2["code"] });
+    const early = JSON.stringify({ session_id: "s-long", transcript_path: await transcriptWith([r1["member_id"], r2["member_id"]]) });
+    expect(await runHookWait({ client: "claude-code", stdinText: early, maxWaitMs: 200, pollMs: 50 })).toBe("");
+    // Later: only debug-room calls are left in the transcript tail.
+    const late = JSON.stringify({ session_id: "s-long", transcript_path: await transcriptWith([r2["member_id"]]) });
+    const waiting = runHookWait({ client: "claude-code", stdinText: late, maxWaitMs: 4000, pollMs: 50 });
+    await new Promise((r) => setTimeout(r, 300));
+    await anti("handin_post", { member_id: r1b["member_id"], body: "design room still here?", to: ["Claude"] });
+    expect(JSON.parse(await waiting)["reason"]).toContain("design room still here?");
+  });
 });
 
 describe("files shared in a room", () => {
