@@ -5,7 +5,8 @@ import { type FSWatcher } from "node:fs";
 import { safeWatch } from "../store/safe-watch.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { open as openFile, realpath } from "node:fs/promises";
+import { extname, join, sep } from "node:path";
 import {
   activeMembers,
   attachmentDisplayName,
@@ -40,6 +41,29 @@ export interface ViewMember {
   reach: MemberReach;
 }
 
+export type FileKind = "image" | "text" | "pdf" | "other";
+export interface ViewFile {
+  id: string;
+  name: string;
+  kind: FileKind;
+}
+
+const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
+// Shown as text, never run or drawn: .svg and .html are here on purpose (an SVG drawn as an image could carry script).
+const TEXT_EXTS = new Set(
+  ".md .markdown .txt .log .csv .tsv .json .jsonl .yaml .yml .toml .ini .env.example .xml .svg .html .htm .css .scss .js .mjs .cjs .ts .tsx .jsx .py .rb .go .rs .java .kt .swift .c .h .cpp .hpp .cs .php .sh .bash .zsh .ps1 .bat .sql .diff .patch .lua .r .dart .vue .svelte".split(" "),
+);
+/** Text previews stop here; the page says the rest was left out. */
+export const TEXT_PREVIEW_BYTES = 256 * 1024;
+
+export function fileKind(id: string): FileKind {
+  const ext = extname(id).toLowerCase();
+  if (IMAGE_TYPES[ext]) return "image";
+  if (ext === ".pdf") return "pdf";
+  if (TEXT_EXTS.has(ext) || !ext) return "text";
+  return "other";
+}
+
 export interface ViewMessage {
   seq: number;
   from: string;
@@ -48,6 +72,8 @@ export interface ViewMessage {
   to: string;
   body: string;
   attachments: string[];
+  /** The same attachments, for preview: `id` is the stored file name, served by /api/rooms/<code>/files/<id>. */
+  files: ViewFile[];
   done: boolean;
   at: number;
 }
@@ -142,6 +168,59 @@ function statusLine(proj: ChatProjection, meta: GroupRoomMeta): string {
   return `${left} more AI ${left === 1 ? "reply" : "replies"} before they wait for you.`;
 }
 
+/**
+ * Sends one attachment of a room. Only a file that a message in the room carries, only from that
+ * room's artifacts/ folder (checked again after resolving links), never drawn or run by the browser:
+ * images as images, text (SVG and HTML included) as plain text, the rest as a download, all with
+ * nosniff and a sandboxing CSP.
+ */
+export async function sendRoomFile(res: ServerResponse, code: string, id: string): Promise<void> {
+  const notFound = () => sendJson(res, 404, { ok: false, message: "Not found" });
+  let roomDir: string;
+  try {
+    const opened = await openGroupRoom(code);
+    roomDir = opened.roomDir;
+    const { projection } = await loadChat(roomDir, opened.meta);
+    const carried = projection.messages.some((m) => m.attachments.some((p) => (p.split(/[/\\]/).pop() ?? p) === id));
+    if (!carried) return notFound();
+  } catch {
+    return notFound();
+  }
+  let full: string;
+  try {
+    const dir = await realpath(join(roomDir, "artifacts"));
+    full = await realpath(join(dir, id));
+    if (!full.startsWith(dir + sep)) return notFound();
+  } catch {
+    return notFound();
+  }
+  const kind = fileKind(id);
+  const handle = await openFile(full, "r");
+  try {
+    const size = (await handle.stat()).size;
+    const limit = kind === "text" ? Math.min(size, TEXT_PREVIEW_BYTES) : size;
+    const buf = Buffer.alloc(limit);
+    await handle.read(buf, 0, limit, 0);
+    const headers: Record<string, string> = {
+      ...SECURITY_HEADERS,
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+      "Content-Length": String(limit),
+    };
+    if (kind === "image") headers["Content-Type"] = IMAGE_TYPES[extname(id).toLowerCase()]!;
+    else if (kind === "text") {
+      headers["Content-Type"] = "text/plain; charset=utf-8";
+      if (limit < size) headers["X-Handin-Truncated"] = String(size);
+    } else {
+      headers["Content-Type"] = kind === "pdf" ? "application/pdf" : "application/octet-stream";
+      headers["Content-Disposition"] = `attachment; filename="${attachmentDisplayName(id).replace(/[^A-Za-z0-9._-]/g, "_")}"`;
+    }
+    res.writeHead(200, headers);
+    res.end(buf);
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function viewRoom(code: string, nowMs = Date.now()): Promise<ViewRoomDetail> {
   const { roomDir, meta } = await openGroupRoom(code);
   const { projection } = await loadChat(roomDir, meta);
@@ -158,6 +237,10 @@ export async function viewRoom(code: string, nowMs = Date.now()): Promise<ViewRo
       to: m.to.includes("all") ? "everyone" : m.to.join(", "),
       body: m.body,
       attachments: m.attachments.map(attachmentDisplayName),
+      files: m.attachments.map((p) => {
+        const id = p.split(/[/\\]/).pop() ?? p;
+        return { id, name: attachmentDisplayName(p), kind: fileKind(id) };
+      }),
       done: m.done,
       at: m.at,
     })),
@@ -356,7 +439,7 @@ export async function startViewServer(options: ViewServerOptions): Promise<ViewS
       res.writeHead(200, {
         ...SECURITY_HEADERS,
         "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       });
       res.end(renderViewHtml(token, nonce));
       return;
@@ -377,6 +460,19 @@ export async function startViewServer(options: ViewServerOptions): Promise<ViewS
 
     if (req.method === "GET" && url.pathname === "/api/rooms") {
       sendJson(res, 200, { ok: true, rooms: await viewRooms() });
+      return;
+    }
+
+    // An attachment of this room, only one that a message in it carries, read from its artifacts/ folder.
+    const f = /^\/api\/rooms\/([^/]+)\/files\/([^/]+)$/.exec(url.pathname);
+    if (req.method === "GET" && f) {
+      const fc = CODE_RE.exec(decodeURIComponent(f[1]!));
+      const id = decodeURIComponent(f[2]!);
+      if (!fc || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/.test(id)) {
+        sendJson(res, 404, { ok: false, message: "Not found" });
+        return;
+      }
+      await sendRoomFile(res, `#${fc[1]!.toUpperCase()}`, id);
       return;
     }
 
@@ -530,6 +626,7 @@ export const VIEW_SCRIPT = `
     noProject: "\\u305d\\u306e\\u4ed6",
     empty: "\\u307e\\u3060\\u90e8\\u5c4b\\u304c\\u3042\\u308a\\u307e\\u305b\\u3093\\u3002AI \\u306e\\u30c1\\u30e3\\u30c3\\u30c8\\u304b\\u3089\\u958b\\u3051\\u307e\\u3059\\u3002",
     pick: "\\u5de6\\u306e\\u4e00\\u89a7\\u304b\\u3089\\u90e8\\u5c4b\\u3092\\u9078\\u3093\\u3067\\u304f\\u3060\\u3055\\u3044\\u3002",
+    closeView: "\\u9589\\u3058\\u308b", loading: "\\u8aad\\u307f\\u8fbc\\u307f\\u4e2d\\u2026", fileFailed: "\\u3053\\u306e\\u30d5\\u30a1\\u30a4\\u30eb\\u3092\\u958b\\u3051\\u307e\\u305b\\u3093\\u3067\\u3057\\u305f", cut: "\\u9577\\u3044\\u306e\\u3067\\u3001\\u5148\\u982d\\u306e 256KB \\u3060\\u3051\\u8868\\u793a\\u3057\\u3066\\u3044\\u307e\\u3059",
     rooms: "\\u90e8\\u5c4b\\u306e\\u4e00\\u89a7", closeList: "\\u4e00\\u89a7\\u3092\\u9589\\u3058\\u308b",
     nothing: "\\u3053\\u306e\\u90e8\\u5c4b\\u3067\\u306f\\u3001\\u307e\\u3060\\u8ab0\\u3082\\u8a71\\u3057\\u3066\\u3044\\u307e\\u305b\\u3093\\u3002",
     you: "\\u3042\\u306a\\u305f",
@@ -566,6 +663,7 @@ export const VIEW_SCRIPT = `
     active: "Active rooms", earlier: "Earlier", noProject: "Other",
     empty: "No rooms yet. Open one from an AI chat.",
     pick: "Pick a room on the left.",
+    closeView: "Close", loading: "Loading\\u2026", fileFailed: "Couldn't open this file", cut: "This file is long; showing the first 256 KB",
     rooms: "Rooms", closeList: "Close the list",
     nothing: "Nothing has been said in this room yet.",
     you: "You", everyone: "everyone",
@@ -665,6 +763,104 @@ export const VIEW_SCRIPT = `
     return fetch(path, opts).then(function (r) { return r.json(); });
   }
 
+  // Attachments: pictures show as thumbnails, text and code open in a viewer on this page, anything
+  // else downloads. Files come from the token-guarded /files route as blobs, never as page markup.
+  var thumbs = {};
+  var viewer = null;
+  function fileUrl(f) { return "/api/rooms/" + encodeURIComponent(current) + "/files/" + encodeURIComponent(f.id); }
+  function getFile(f) {
+    return fetch(fileUrl(f), { headers: { "x-handin-token": TOKEN } }).then(function (r) {
+      if (!r.ok) throw new Error("status " + r.status);
+      return r;
+    });
+  }
+  function blobUrl(f) {
+    var key = current + "/" + f.id;
+    if (!thumbs[key]) thumbs[key] = getFile(f).then(function (r) { return r.blob(); }).then(function (b) { return URL.createObjectURL(b); });
+    return thumbs[key];
+  }
+  function closeViewer() {
+    if (!viewer) return;
+    if (viewer.parentNode) viewer.parentNode.removeChild(viewer);
+    viewer = null;
+  }
+  function openViewer(title, fill) {
+    closeViewer();
+    var box = el("div", "viewer");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
+    box.setAttribute("aria-label", title);
+    var panel = el("div", "viewer-panel");
+    var head = el("div", "viewer-head");
+    head.appendChild(el("span", "viewer-title", title));
+    var x = el("button", "viewer-close", "×");
+    x.setAttribute("aria-label", T.closeView);
+    x.addEventListener("click", closeViewer);
+    head.appendChild(x);
+    panel.appendChild(head);
+    var body = el("div", "viewer-body");
+    panel.appendChild(body);
+    box.appendChild(panel);
+    box.addEventListener("click", function (ev) { if (ev.target === box) closeViewer(); });
+    document.body.appendChild(box);
+    viewer = box;
+    x.focus();
+    fill(body);
+  }
+  function failed(body) { body.replaceChildren(el("p", "viewer-note", T.fileFailed)); }
+  function showText(f) {
+    openViewer(f.name, function (body) {
+      body.appendChild(el("p", "viewer-note", T.loading));
+      getFile(f).then(function (r) {
+        var cut = r.headers.get("x-handin-truncated");
+        return r.text().then(function (text) {
+          body.replaceChildren();
+          if (cut) body.appendChild(el("p", "viewer-note", T.cut));
+          if (/[.](md|markdown)$/i.test(f.name)) body.appendChild(renderBody(text));
+          else { var pre = el("pre", "md-pre viewer-code"); pre.appendChild(el("code", "", text)); body.appendChild(pre); }
+        });
+      }).catch(function () { failed(body); });
+    });
+  }
+  function showImage(f) {
+    openViewer(f.name, function (body) {
+      blobUrl(f).then(function (u) {
+        var img = el("img", "viewer-img");
+        img.setAttribute("alt", f.name);
+        img.src = u;
+        body.appendChild(img);
+      }).catch(function () { failed(body); });
+    });
+  }
+  function download(f) {
+    blobUrl(f).then(function (u) {
+      var a = el("a", "");
+      a.href = u;
+      a.download = f.name;
+      document.body.appendChild(a);
+      a.click();
+      a.parentNode.removeChild(a);
+    }).catch(function () { setText("notice", T.fileFailed); });
+  }
+  function fileChip(f) {
+    var b = el("button", "file kind-" + f.kind);
+    b.setAttribute("type", "button");
+    if (f.kind === "image") {
+      b.setAttribute("aria-label", f.name);
+      var img = el("img", "thumb");
+      img.setAttribute("alt", "");
+      blobUrl(f).then(function (u) { img.src = u; }).catch(function () { img.hidden = true; });
+      b.appendChild(img);
+    }
+    b.appendChild(el("span", "file-name", f.name));
+    b.addEventListener("click", function () {
+      if (f.kind === "image") showImage(f);
+      else if (f.kind === "text") showText(f);
+      else download(f);
+    });
+    return b;
+  }
+
   function timeOf(ms) {
     var d = new Date(ms);
     var h = String(d.getHours()); var m = String(d.getMinutes());
@@ -723,7 +919,11 @@ export const VIEW_SCRIPT = `
   on("menu-btn", "click", function () { var a = $("drawer"); setDrawer(!(a && a.getAttribute("data-open") === "1")); });
   on("drawer-close", "click", function () { setDrawer(false); });
   on("scrim", "click", function () { setDrawer(false); });
-  document.addEventListener("keydown", function (ev) { if (ev.key === "Escape" && current) setDrawer(false); });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Escape") return;
+    if (viewer) closeViewer();
+    else if (current) setDrawer(false);
+  });
   on("placeholder-open", "click", function () { setDrawer(true); });
   on("people-btn", "click", function () { var p = $("people"); if (p) p.hidden = !p.hidden; });
   setText("settings-label", T.look);
@@ -836,9 +1036,9 @@ export const VIEW_SCRIPT = `
       item.appendChild(head);
       var card = el("div", "msg-card");
       card.appendChild(renderBody(m.body));
-      if (m.attachments.length) {
+      if (m.files && m.files.length) {
         var files = el("div", "files");
-        m.attachments.forEach(function (f) { files.appendChild(el("span", "file", f)); });
+        m.files.forEach(function (f) { files.appendChild(fileChip(f)); });
         card.appendChild(files);
       }
       item.appendChild(card);
@@ -1028,8 +1228,23 @@ header.top-wrap { border-bottom:1px solid var(--line); }
 .md-pre { margin:0 0 10px; padding:10px 12px; background:var(--chip); border-radius:10px; overflow-x:auto; font-size:13px; line-height:1.55; }
 .md-pre code { font-family:ui-monospace, SFMono-Regular, Consolas, monospace; white-space:pre; }
 .msg.human .msg-card { background:var(--me); color:var(--me-text); box-shadow:none; }
-.files { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
-.file { font-size:13px; font-weight:700; padding:5px 10px; border-radius:10px; background:var(--chip); }
+.files { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; align-items:flex-end; }
+.file { font:inherit; font-size:13px; font-weight:700; padding:5px 10px; border-radius:10px; background:var(--chip); color:inherit; border:0; cursor:pointer; display:inline-flex; flex-direction:column; gap:6px; max-width:100%; text-align:left; }
+.file:hover { filter:brightness(.96); }
+.file:focus-visible { outline:2px solid var(--text); outline-offset:2px; }
+.file-name { overflow-wrap:anywhere; }
+.file.kind-image { padding:6px; }
+.thumb { display:block; max-width:220px; max-height:160px; border-radius:8px; object-fit:cover; background:rgba(0,0,0,.06); }
+.viewer { position:fixed; inset:0; z-index:20; background:rgba(0,0,0,.45); display:flex; align-items:center; justify-content:center; padding:24px; }
+.viewer-panel { background:var(--raise); color:var(--text); border-radius:16px; width:min(920px, 100%); max-height:100%; display:flex; flex-direction:column; box-shadow:0 20px 60px rgba(0,0,0,.25); overflow:hidden; }
+.viewer-head { display:flex; align-items:center; gap:12px; padding:12px 12px 12px 18px; border-bottom:1px solid var(--line); }
+.viewer-title { font-weight:700; font-size:15px; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.viewer-close { font:inherit; font-size:22px; line-height:1; width:36px; height:36px; border-radius:10px; border:0; background:var(--chip); color:inherit; cursor:pointer; }
+.viewer-body { padding:16px 18px; overflow:auto; line-height:1.75; }
+.viewer-note { color:var(--sub); font-size:13px; margin:0 0 10px; }
+.viewer-code { margin:0; }
+.viewer-img { display:block; max-width:100%; max-height:75vh; margin:0 auto; border-radius:8px; }
+@media (max-width: 720px) { .viewer { padding:10px; } .thumb { max-width:160px; max-height:120px; } }
 .msg.human .file { background:rgba(255,255,255,.14); }
 .turn { position:relative; padding-left:40px; }
 .turn::before { bottom:auto; height:30px; }

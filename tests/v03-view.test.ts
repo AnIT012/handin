@@ -1,5 +1,5 @@
 import { request } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -91,6 +91,73 @@ describe("handin view server", () => {
     expect(room.members.map((m: { name: string }) => m.name)).toEqual(["Claude", "Antigravity"]);
     expect(room.messages[0]).toMatchObject({ from: "Claude", to: "everyone", body: EVIL });
     expect(room.status_line).toMatch(/more AI replies/);
+  });
+
+  it("serves an attachment only with the token, only one a message of that room carries, never as page markup", async () => {
+    const work = join(home, "work");
+    await mkdir(work);
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+    await writeFile(join(work, "shot.png"), png);
+    await writeFile(join(work, "evil.svg"), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', "utf8");
+    await writeFile(join(work, "long.md"), "# Title\n" + "x".repeat(300 * 1024), "utf8");
+    await writeFile(join(work, "spec.pdf"), "%PDF-1.4\n1 0 obj\n<<>>\nendobj\n", "utf8");
+    const a = await callGroupTool("handin_join", { name: "Claude", client: "claude-code", topic: "files" });
+    const code = String(a.json["code"]);
+    await callGroupTool("handin_join", { name: "Antigravity", client: "antigravity", code });
+    const posted = await callGroupTool("handin_post", {
+      member_id: a.json["member_id"],
+      to: ["all"],
+      body: "four files",
+      attachments: ["shot.png", "evil.svg", "long.md", "spec.pdf"].map((n) => join(work, n)),
+    });
+    expect(posted.ok).toBe(true);
+    // A second room with its own file: this room's code must not reach it.
+    await writeFile(join(work, "other.md"), "other room", "utf8");
+    const o = await callGroupTool("handin_join", { name: "Claude", client: "claude-code", topic: "other" });
+    await callGroupTool("handin_join", { name: "Codex", client: "codex", code: String(o.json["code"]) });
+    await callGroupTool("handin_post", { member_id: o.json["member_id"], to: ["all"], body: "x", attachments: [join(work, "other.md")] });
+
+    view = await startViewServer({ port: 0, cliPath: "unused" });
+    const port = portOf(view);
+    const tok = { "x-handin-token": view.token };
+    const room = JSON.parse((await raw(port, `/api/rooms/${encodeURIComponent(code)}`, { headers: tok })).body).room;
+    const files = room.messages[0].files as Array<{ id: string; name: string; kind: string }>;
+    expect(files.map((f) => [f.name, f.kind])).toEqual([
+      ["shot.png", "image"],
+      ["evil.svg", "text"],
+      ["long.md", "text"],
+      ["spec.pdf", "pdf"],
+    ]);
+    const url = (id: string, c = code) => `/api/rooms/${encodeURIComponent(c)}/files/${encodeURIComponent(id)}`;
+
+    expect((await raw(port, url(files[0]!.id))).status).toBe(401);
+    const img = await raw(port, url(files[0]!.id), { headers: tok });
+    expect(img.status).toBe(200);
+    expect(img.headers["content-type"]).toBe("image/png");
+    expect(img.headers["x-content-type-options"]).toBe("nosniff");
+    expect(img.headers["content-security-policy"]).toContain("sandbox");
+
+    const svg = await raw(port, url(files[1]!.id), { headers: tok });
+    expect(svg.headers["content-type"]).toBe("text/plain; charset=utf-8"); // never drawn as an SVG
+
+    const md = await raw(port, url(files[2]!.id), { headers: tok });
+    expect(md.body.length).toBe(256 * 1024);
+    expect(md.headers["x-handin-truncated"]).toBe(String(8 + 300 * 1024));
+
+    const pdf = await raw(port, url(files[3]!.id), { headers: tok });
+    expect(pdf.headers["content-type"]).toBe("application/pdf");
+    expect(String(pdf.headers["content-disposition"])).toMatch(/^attachment; filename="spec\.pdf"$/);
+
+    // Not a file of this room, a path out of artifacts/, or a stray file no message carries: all 404.
+    const otherRoom = JSON.parse((await raw(port, `/api/rooms/${encodeURIComponent(String(o.json["code"]))}`, { headers: tok })).body).room;
+    const otherId = otherRoom.messages[0].files[0].id as string;
+    expect((await raw(port, url(otherId, String(o.json["code"])), { headers: tok })).status).toBe(200);
+    expect((await raw(port, url(otherId), { headers: tok })).status).toBe(404);
+    expect((await raw(port, `/api/rooms/${encodeURIComponent(code)}/files/..%2Fmeta.json`, { headers: tok })).status).toBe(404);
+    expect((await raw(port, `/api/rooms/${encodeURIComponent(code)}/files/..%5Cmeta.json`, { headers: tok })).status).toBe(404);
+    const roomDir = join(home, "rooms", code.slice(1));
+    await writeFile(join(roomDir, "artifacts", "art_STRAY_x.md"), "not posted", "utf8");
+    expect((await raw(port, url("art_STRAY_x.md"), { headers: tok })).status).toBe(404);
   });
 
   it("refuses requests addressed to another host name (DNS rebinding)", async () => {
@@ -239,7 +306,20 @@ describe("handin view page", () => {
         { name: "Claude", client: "claude-code", project: "my-app", chat_title: "Fix login", active: true, last_activity: 1 },
         { name: "Antigravity", client: "antigravity", project: null, chat_title: null, active: false, last_activity: 1 },
       ],
-      messages: [{ seq: 1, from: "Claude", via: null, human: false, to: "everyone", body: EVIL, attachments: ["fix.diff"], done: false, at: 0 }],
+      messages: [
+        {
+          seq: 1,
+          from: "Claude",
+          via: null,
+          human: false,
+          to: "everyone",
+          body: EVIL,
+          attachments: ["fix.diff"],
+          files: [{ id: "art_01X_fix.diff", name: "fix.diff", kind: "text" }],
+          done: false,
+          at: 0,
+        },
+      ],
       ai_replies_left: 5,
       status_line: "5 more AI replies before they wait for you.",
     };
@@ -260,7 +340,19 @@ describe("handin view page", () => {
     expect(harness.find((e) => e.className === "member-context")?.textContent).toBe("my-app \u00b7 Fix login");
     const body = harness.find((e) => e.className === "msg-body md");
     expect(body?.textContent).toBe(EVIL);
-    expect(harness.find((e) => e.className === "file")?.textContent).toBe("fix.diff");
+    const chip = harness.find((e) => e.className === "file kind-text")!;
+    expect(chip.tag).toBe("button");
+    expect(chip.textContent).toBe("fix.diff");
+    // Opening it shows the file's text in a viewer, as text (innerHTML throws in this fake).
+    harness.routes["/api/rooms/%23ABCD/files/art_01X_fix.diff"] = { text: EVIL, headers: { "x-handin-truncated": "999999" } };
+    chip.fire("click");
+    await harness.settle();
+    expect(harness.find((e) => e.className === "viewer-title")?.textContent).toBe("fix.diff");
+    expect(harness.find((e) => e.className === "md-pre viewer-code")?.textContent).toBe(EVIL);
+    expect(harness.find((e) => e.className === "viewer-note")?.textContent).toMatch(/256 KB/);
+    expect(harness.calls.at(-1)).toMatchObject({ path: "/api/rooms/%23ABCD/files/art_01X_fix.diff", headers: { "x-handin-token": "tok123" } });
+    harness.find((e) => e.className === "viewer-close")!.fire("click");
+    expect(harness.find((e) => e.className === "viewer")).toBeUndefined();
     expect(harness.created.filter((t) => t === "input" || t === "textarea")).toEqual([]);
     expect(harness.calls.every((c) => c.headers["x-handin-token"] === "tok123")).toBe(true);
     expect(harness.streams[0]).toBe("/api/rooms/%23ABCD/stream?token=tok123");
@@ -400,8 +492,22 @@ class FakeEl {
   get tagName(): string {
     return this.tag.toUpperCase();
   }
+  parentNode: FakeEl | null = null;
+  src = "";
+  href = "";
+  download = "";
+  focus(): void {}
+  click(): void {
+    this.fire("click");
+  }
   appendChild(c: FakeEl): FakeEl {
     this.children.push(c);
+    c.parentNode = this;
+    return c;
+  }
+  removeChild(c: FakeEl): FakeEl {
+    this.children = this.children.filter((x) => x !== c);
+    c.parentNode = null;
     return c;
   }
   replaceChildren(...c: FakeEl[]): void {
@@ -435,7 +541,8 @@ function fakeBrowser(token: string, nav: Record<string, unknown> = {}, osDark = 
     byIdMap.get("theme")!.appendChild(b);
   }
   const root = new FakeEl("html");
-  const all = () => [...byIdMap.values()].flatMap((e) => e.walk());
+  const body = new FakeEl("body");
+  const all = () => [...byIdMap.values(), body].flatMap((e) => e.walk());
   const created: string[] = [];
   const calls: Array<{ path: string; method: string; headers: Record<string, string> }> = [];
   const routes: Record<string, unknown> = {};
@@ -454,12 +561,21 @@ function fakeBrowser(token: string, nav: Record<string, unknown> = {}, osDark = 
       return t;
     },
     addEventListener: () => {},
+    body,
     querySelector: (sel: string) => all().find((e) => e.className.split(" ").includes(sel.replace(/^\./, ""))) ?? null,
     documentElement: root,
   };
   const fetch = (path: string, opts: { method?: string; headers: Record<string, string> }) => {
     calls.push({ path, method: opts.method ?? "GET", headers: opts.headers });
-    return Promise.resolve({ json: () => Promise.resolve(routes[path] ?? { ok: false }) });
+    const hit = routes[path] as { text?: string; headers?: Record<string, string> } | undefined;
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      headers: { get: (k: string) => hit?.headers?.[k] ?? null },
+      json: () => Promise.resolve(routes[path] ?? { ok: false }),
+      text: () => Promise.resolve(hit?.text ?? ""),
+      blob: () => Promise.reject(new Error("no blobs in this fake")),
+    });
   };
   class EventSource {
     listeners: Record<string, (ev: { data: string }) => void> = {};
