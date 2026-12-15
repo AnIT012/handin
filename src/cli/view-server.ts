@@ -897,7 +897,12 @@ export const VIEW_SCRIPT = `
     return h % 5;
   }
   function initial(name) { var s = String(name).trim(); return s ? s.charAt(0).toUpperCase() : "?"; }
-  function face(name, extra) { return el("span", "face c" + hue(name) + (extra ? " " + extra : ""), initial(name)); }
+  // "Antigravity" and "Antigravity background" share a letter and a colour; a background helper's
+  // circle is dashed so the two can be told apart in a row of faces.
+  function face(name, extra) {
+    var helper = / background( \\d+)?$/.test(name) ? " helper" : "";
+    return el("span", "face c" + hue(name.replace(/ background( \\d+)?$/, "")) + helper + (extra ? " " + extra : ""), initial(name));
+  }
   function faces(names, extra) {
     var box = el("span", "faces" + (extra ? " " + extra : ""));
     names.slice(0, 4).forEach(function (n) { box.appendChild(face(n)); });
@@ -1301,6 +1306,13 @@ header.top-wrap { border-bottom:1px solid var(--line); }
   .top { padding:12px 16px; }
   #timeline { padding:16px 16px 24px; }
 }
+@media (max-width: 600px) {
+  .member { flex-wrap:wrap; row-gap:2px; }
+  .member-state { order:3; flex-basis:100%; flex-direction:row; justify-content:flex-start; align-items:baseline; gap:10px; text-align:left; padding-left:38px; }
+}
+.face.helper { background:var(--side) !important; border:2px dashed currentColor !important; line-height:20px; }
+.room.selected .face.helper, .faces.big .face.helper, .member .face.helper { background:var(--raise) !important; }
+.face.helper.c0 { color:var(--c0); } .face.helper.c1 { color:var(--c1); } .face.helper.c2 { color:var(--c2); } .face.helper.c3 { color:var(--c3); } .face.helper.c4 { color:var(--c4); }
 @media (prefers-reduced-motion: reduce) { #drawer { transition:none; } }
 `;
 

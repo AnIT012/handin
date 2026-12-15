@@ -224,9 +224,17 @@ describe("handin delegate (background partner)", () => {
     const running = runDelegate({ memberId: helper.member_id, runAgy: agy.run, pollMs: 30 });
     await until(() => agy.calls.length === 1);
     expect(agy.calls[0]!.prompt).toContain("you two: check fix.diff");
-    await until(async () => (await claude("handin_read", { member_id: a["member_id"] }))["messages"]?.some?.((m: Json) => /looks right/.test(m["body"])) ?? false);
+    let answer: Json | undefined;
+    await until(async () => {
+      answer = ((await claude("handin_read", { member_id: a["member_id"] }))["messages"] as Json[] | undefined)?.find((m: Json) => /looks right/.test(m["body"]));
+      return !!answer;
+    });
+    // A one-task helper's plain answer finishes the task: it is marked final and the helper leaves
+    // (seen live: Codex answered without the done mark and sat in the room for 10 minutes).
+    expect(answer!["done"]).toBe(true);
+    expect(await running).toBe("finished");
+    expect(agy.calls[0]!.prompt).toContain("[ASK]");
     await claude("handin_leave", { member_id: a["member_id"], close_room: true });
-    expect(await running).toBe("gone");
   });
 
   it("runs Codex read-only, keeps its own thread, and falls back to the app's model when the configured one is refused", async () => {

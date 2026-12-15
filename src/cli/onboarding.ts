@@ -27,7 +27,9 @@ export function firstRunGuide(wiredLabels: readonly string[]): string[] {
     ];
   }
   return [
-    `1. Connected: ${wiredLabels.join(", ")}. Restart those apps once.`,
+    // Codex runs a new hook only after the user trusts it, and says nothing when one is waiting.
+    `1. Connected: ${wiredLabels.join(", ")}. Restart those apps once.` +
+      (wiredLabels.includes("Codex") ? " In Codex, also trust handin's hook once under /hooks." : ""),
     '2. In one AI chat, say: "Open a handin room for this."  It replies with a code like #K7M4.',
     "3. Paste that code into your other AI chat. Now they can talk, and you can step in from either chat.",
   ];
