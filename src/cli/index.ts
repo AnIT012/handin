@@ -33,7 +33,7 @@ import {
 } from "./clients.js";
 import { defaultMaxWaitMs, HOOK_CLIENTS, readAllStdin, runHookWait, type HookClient } from "./hook-wait.js";
 import { runHookPrompt } from "./hook-prompt.js";
-import { readDelegate, runDelegate, runnerFor, startDelegate } from "./delegate.js";
+import { readDelegate, runDelegate, runnerFor, startDelegate, type HelperEffort } from "./delegate.js";
 import { processAlive, readHq, runHq, setupHq } from "./hq.js";
 import { callGroupTool, renderToolResult, runClaude, watchRooms } from "./group-cli.js";
 import { openInBrowser, startViewServer } from "./view-server.js";
@@ -102,7 +102,7 @@ Usage:
   handin leave --member <id> [--close] [--reason <text>] [--json]
 
   Let the Antigravity CLI answer in a room while you are away (reads files, does not edit by default):
-  handin delegate --code <#CODE> --task "<what to do>" [--app antigravity|codex] [--name <name>] [--dir <path>] [--mode plan|accept-edits (Antigravity only; Codex is always read-only)]
+  handin delegate --code <#CODE> --task "<what to do>" [--app antigravity|codex] [--name <name>] [--dir <path>] [--model <name>] [--effort low|medium|high|xhigh] [--mode plan|accept-edits (Antigravity only; Codex is always read-only)]
   An HQ room you reach from your phone through Duet (Dropbox), with a commander that knows every room here:
   handin hq --dir <folder Duet can reach> [--topic "<what it is for>"] [--cwd <project folder>]
 `);
@@ -303,7 +303,7 @@ async function cmdDelegate(parsed: ParsedArgs): Promise<void> {
   const code = strFlag(parsed, "code");
   const task = strFlag(parsed, "task");
   if (!code || !task) {
-    console.error('Usage: handin delegate --code <#CODE> --task "<what to do>" [--app antigravity|codex] [--name <name>] [--dir <path>] [--mode plan|accept-edits (Antigravity only; Codex is always read-only)]');
+    console.error('Usage: handin delegate --code <#CODE> --task "<what to do>" [--app antigravity|codex] [--name <name>] [--dir <path>] [--model <name>] [--effort low|medium|high|xhigh] [--mode plan|accept-edits (Antigravity only; Codex is always read-only)]');
     process.exitCode = 1;
     return;
   }
@@ -314,6 +314,8 @@ async function cmdDelegate(parsed: ParsedArgs): Promise<void> {
     cwd: resolve(strFlag(parsed, "dir") ?? process.cwd()),
     mode: strFlag(parsed, "mode"),
     app: strFlag(parsed, "app") === "codex" ? "codex" : "antigravity",
+    model: strFlag(parsed, "model"),
+    effort: strFlag(parsed, "effort") as HelperEffort | undefined,
     cliEntry: fileURLToPath(import.meta.url),
   });
   console.log(`${res.name} joined ${res.code} and answers there in the background. Log: ${res.logPath}`);

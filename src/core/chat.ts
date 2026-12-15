@@ -196,19 +196,31 @@ export function findActiveMemberByChatRef(proj: ChatProjection, chatRef: string)
   return activeMembers(proj).find((m) => m.chat_ref === wanted);
 }
 
-/** AI messages posted since the latest human message (or since the room started). */
+/**
+ * One-task background helpers (handin_post with helper). They answer the one thing they were
+ * brought in for and leave, so their answers do not use up the room's AI turns: the chats that
+ * ask them still do, which keeps any back-and-forth bounded.
+ */
+export const ONE_TASK_HELPER_CLIENTS: ReadonlySet<string> = new Set(["antigravity-helper", "codex-helper"]);
+
+export function isOneTaskHelper(member: ChatMember | undefined): boolean {
+  return !!member && ONE_TASK_HELPER_CLIENTS.has(member.client);
+}
+
+/** AI messages posted since the latest human message (or since the room started); helpers' answers not counted. */
 export function aiPostsSinceLastHuman(proj: ChatProjection): number {
   let count = 0;
   for (let i = proj.messages.length - 1; i >= 0; i -= 1) {
     const msg = proj.messages[i]!;
     if (msg.author === "human") break;
+    if (isOneTaskHelper(proj.members[msg.member_id])) continue;
     count += 1;
   }
   return count;
 }
 
 export function aiTurnLimit(proj: ChatProjection, policy: ChatPolicy): number {
-  const aiCount = Math.max(1, activeMembers(proj).length);
+  const aiCount = Math.max(1, activeMembers(proj).filter((m) => !isOneTaskHelper(m)).length);
   return Math.max(1, policy.max_rounds_per_human) * aiCount;
 }
 
@@ -275,7 +287,7 @@ export function planPostMessage(
   const recipients = normalizeRecipients(proj, input.to);
   if (!recipients.ok) return recipients;
 
-  if (input.author === "ai") {
+  if (input.author === "ai" && !isOneTaskHelper(member)) {
     const used = aiPostsSinceLastHuman(proj);
     const limit = aiTurnLimit(proj, policy);
     if (used >= limit) {

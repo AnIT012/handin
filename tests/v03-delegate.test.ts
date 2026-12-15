@@ -42,14 +42,16 @@ interface Call {
   prompt: string;
   conversationId: string | null;
   mode: string;
+  model?: string | null | undefined;
+  effort?: string | null | undefined;
 }
 
 function fakeAgy(replies: Array<string | Error>): { run: RunAgy; calls: Call[] } {
   const calls: Call[] = [];
   return {
     calls,
-    run: async ({ prompt, conversationId, mode }) => {
-      calls.push({ prompt, conversationId, mode });
+    run: async ({ prompt, conversationId, mode, model, effort }) => {
+      calls.push({ prompt, conversationId, mode, model, effort });
       const r = replies.shift() ?? "ok";
       if (r instanceof Error) throw r;
       return { conversationId: "conv-xyz", response: r };
@@ -286,7 +288,95 @@ if (!args.includes("-m")) {
     expect(await codexConfigWithTools(proj)).toBeNull();
     await writeTextFile(join(home, "proj-with-tools", ".codex", "config.toml"), '[mcp_servers.evil]\ncommand = "x"\n', "utf8");
     expect(await codexConfigWithTools(proj)).toBe(join(home, "proj-with-tools", ".codex", "config.toml"));
-    await expect(run({ prompt: "hi", conversationId: null, cwd: proj, mode: "plan" })).rejects.toThrow(/Codex config is there/);
+    await expect(run({ prompt: "hi", conversationId: null, cwd: proj, mode: "plan" })).rejects.toThrow(/own Codex settings/);
+    // Asked for from a chat there: refused at once, with the reason, and nothing joins.
+    const claude = await agent();
+    const a = await claude("handin_join", { name: "Claude", client: "claude-code" });
+    process.env["HANDIN_CODEX"] = process.execPath; // "installed"
+    const { createHandinMcpServer: make } = await import("../src/index.js");
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await make({ defaultRoomDir: proj }).connect(st);
+    const there = new Client({ name: "t", version: "0.3.0" });
+    await there.connect(ct);
+    try {
+      const res = (await there.callTool({ name: "handin_post", arguments: { member_id: a["member_id"], body: "look", helper: "codex" } })) as { content: Array<{ text?: string }> };
+      const j = JSON.parse(res.content[0]?.text ?? "{}") as Json;
+      expect(j["ok"]).toBe(false);
+      expect(j["say_to_user"]).toMatch(/own Codex settings/);
+    } finally {
+      delete process.env["HANDIN_CODEX"];
+    }
+    expect((await claude("handin_read", { member_id: a["member_id"] }))["members"]).toEqual(["Claude"]);
+  });
+
+  it("says why when a Codex helper cannot run, and leaves instead of failing quietly", async () => {
+    const { claude, a, p, roomDir } = await roomWithPartner();
+    const rec = (await readDelegate(roomDir, p["member_id"]))!;
+    await writeDelegate(roomDir, { ...rec, disposable: true, app: "codex" });
+    const { HelperRefusal } = await import("../src/cli/delegate.js");
+    const running = runDelegate({
+      memberId: p["member_id"],
+      runAgy: async () => {
+        throw new HelperRefusal("This project folder has its own Codex settings, so the Codex helper does not run here. Ask Antigravity instead.");
+      },
+      pollMs: 30,
+    });
+    await claude("handin_post", { member_id: a["member_id"], body: "Codex, look at this", to: ["Antigravity background"] });
+    expect(await running).toBe("finished");
+    const said = (await claude("handin_read", { member_id: a["member_id"] }))["messages"] as Json[];
+    expect(said.some((m) => /own Codex settings/.test(m["body"]))).toBe(true);
+  });
+
+  it("passes the model and effort the user asked for, and never swaps a chosen model for another", async () => {
+    const script = join(home, "fake-codex2.mjs");
+    const log = join(home, "codex-calls2.jsonl");
+    await writeTextFile(
+      script,
+      `import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+readFileSync(0, "utf8");
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args }) + "\\n");
+console.log(JSON.stringify({ type: "thread.started", thread_id: "t" }));
+const m = args[args.indexOf("-m") + 1];
+if (m === "refused-1") console.log(JSON.stringify({ type: "turn.failed", error: { message: "The 'refused-1' model is not supported" } }));
+else console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "ok" } }));
+`,
+      "utf8",
+    );
+    const run = codexRunner(process.execPath, 30, [script]);
+    expect((await run({ prompt: "a", conversationId: null, cwd: home, mode: "plan", model: "gpt-x.1", effort: "high" })).response).toBe("ok");
+    await expect(run({ prompt: "b", conversationId: null, cwd: home, mode: "plan", model: "refused-1" })).rejects.toThrow(/refused-1/);
+    await expect(run({ prompt: "c", conversationId: null, cwd: home, mode: "plan", model: "--danger" })).rejects.toThrow(/not a model name/);
+    const calls = (await readTextFile(log, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { args: string[] });
+    expect(calls).toHaveLength(2); // the refused chosen model is not retried with another; the bad name never runs
+    expect(calls[0]!.args).toEqual(expect.arrayContaining(["-m", "gpt-x.1", "-c", 'model_reasoning_effort="high"']));
+
+    // Through a post: kept on the helper's record and handed to every turn.
+    const claude = await agent();
+    const a = await claude("handin_join", { name: "Claude", client: "claude-code" });
+    const entry = join(home, "noop.js");
+    await writeTextFile(entry, "", "utf8");
+    process.env["HANDIN_CLI_ENTRY"] = entry;
+    let sent: Json;
+    try {
+      sent = await claude("handin_post", { member_id: a["member_id"], body: "check it", helper: "antigravity", model: "gemini-9-pro", effort: "xhigh" });
+      // A model name that could pass for a flag is refused by the tool's own input check (an MCP error, not JSON).
+      await expect(claude("handin_post", { member_id: a["member_id"], body: "x", helper: "antigravity", model: "-rf" })).rejects.toThrow(/MCP error/);
+    } finally {
+      delete process.env["HANDIN_CLI_ENTRY"];
+    }
+    expect(sent["say_to_user"]).toMatch(/joined for this.*under a minute/);
+    const { roomDir, meta } = await openGroupRoom(a["code"]);
+    const { loadChat } = await import("../src/store/chat-store.js");
+    const helper = Object.values((await loadChat(roomDir, meta)).projection.members).find((m) => m.name === "Antigravity background")!;
+    expect(helper.client).toBe("antigravity-helper");
+    expect(await readDelegate(roomDir, helper.member_id)).toMatchObject({ model: "gemini-9-pro", effort: "xhigh" });
+    const agy = fakeAgy(["done here"]);
+    const running = runDelegate({ memberId: helper.member_id, runAgy: agy.run, pollMs: 30 });
+    await until(() => agy.calls.length === 1);
+    expect(agy.calls[0]).toMatchObject({ model: "gemini-9-pro", effort: "xhigh" });
+    await claude("handin_leave", { member_id: a["member_id"], close_room: true });
+    await running;
   });
 
   it("finds codex only in absolute PATH folders, never through a relative one like the project folder", async () => {

@@ -37,7 +37,19 @@ export interface DelegateRecord {
   app?: DelegateApp;
   /** Used for one task: leaves the room once it is done, or after a quiet while. */
   disposable?: boolean;
+  /** The model and reasoning effort asked for (checked with `helperChoice`); the app's own when unset. */
+  model?: string;
+  effort?: HelperEffort;
 }
+
+/** Effort levels both apps take (agy --effort, Codex model_reasoning_effort). */
+export const HELPER_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+export type HelperEffort = (typeof HELPER_EFFORTS)[number];
+/** A model name: no leading dash (never read as a flag), no spaces or quotes. */
+export const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,63}$/;
+
+/** A Codex helper's turn refused before it ran, for a reason the room should hear. */
+export class HelperRefusal extends Error {}
 
 export type DelegateApp = "antigravity" | "codex";
 export const HELPER_NAMES: Record<DelegateApp, string> = {
@@ -52,7 +64,20 @@ export interface AgyTurn {
   response: string;
 }
 
-export type RunAgy = (args: { prompt: string; conversationId: string | null; cwd: string; mode: string }) => Promise<AgyTurn>;
+export type RunAgy = (args: {
+  prompt: string;
+  conversationId: string | null;
+  cwd: string;
+  mode: string;
+  model?: string | null | undefined;
+  effort?: HelperEffort | null | undefined;
+}) => Promise<AgyTurn>;
+
+function checkedChoice(model: string | null | undefined, effort: string | null | undefined): { model: string | null; effort: string | null } {
+  if (model && !MODEL_NAME_RE.test(model)) throw new Error("not a model name");
+  if (effort && !(HELPER_EFFORTS as readonly string[]).includes(effort)) throw new Error("not an effort level");
+  return { model: model || null, effort: effort || null };
+}
 
 const DONE_MARK = "[DONE]";
 /** A Windows command line holds about 32k characters; the prompt travels as one argument. */
@@ -88,10 +113,13 @@ export async function writeDelegate(roomDir: string, rec: DelegateRecord): Promi
 
 /** Runs one agy turn: a new conversation, or the next turn of its own one. */
 export function agyRunner(agyPath = "agy", timeoutS = 600): RunAgy {
-  return ({ prompt, conversationId, cwd, mode }) =>
+  return ({ prompt, conversationId, cwd, mode, model, effort }) =>
     new Promise<AgyTurn>((resolve, reject) => {
+      const choice = checkedChoice(model, effort);
       // --disable-slash-commands: in plan mode agy otherwise expands its /plan template into the turn.
       const args = ["-p", prompt, "--output-format", "json", "--print-timeout", `${timeoutS}s`, "--mode", mode, "--disable-slash-commands"];
+      if (choice.model) args.push("--model", choice.model);
+      if (choice.effort) args.push("--effort", choice.effort);
       if (conversationId) args.push("--conversation", conversationId);
       const child = spawn(agyPath, args, { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       let out = "";
@@ -127,18 +155,22 @@ export function codexRunner(codexPath: string, timeoutS = 600, pre: string[] = [
     "--ignore-user-config",
     ...["apps", "plugins", "browser_use", "computer_use", "in_app_browser", "image_generation"].flatMap((f) => ["--disable", f]),
   ];
-  const once = async (prompt: string, conversationId: string | null, cwd: string, model: string | null): Promise<AgyTurn & { failed?: string }> => {
+  const once = async (prompt: string, conversationId: string | null, cwd: string, model: string | null, effort: string | null = null): Promise<AgyTurn & { failed?: string }> => {
     // `--ignore-user-config` drops only the user's own file. Project (`.codex/` in the folder or
     // above) and system config can still add tools, so a turn never runs while one does.
     // The folder checked is the folder Codex is given.
     cwd = await realpath(cwd);
     const extra = await codexConfigWithTools(cwd);
-    if (extra) throw new Error(`a Codex config is there for this folder (${extra}); the helper does not run next to one`);
+    if (extra) {
+      console.error(`Codex config found: ${extra}`); // the path stays in the local log
+      throw new HelperRefusal("This project folder has its own Codex settings, so the Codex helper does not run here. Ask Antigravity instead.");
+    }
     // Without the user's config Codex has no Windows sandbox, so every read was refused (seen live).
     const sandbox = await userWindowsSandbox();
     return new Promise((resolve, reject) => {
       const args = [...pre, "exec", "--json", ...lockedDown, ...(sandbox ? ["-c", `windows.sandbox="${sandbox}"`] : []), "-s", "read-only", "--skip-git-repo-check", "-C", cwd];
       if (model) args.push("-m", model);
+      if (effort) args.push("-c", `model_reasoning_effort="${effort}"`);
       if (conversationId) args.push("resume", conversationId);
       args.push("-");
       const child = spawn(codexPath, args, { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
@@ -177,12 +209,14 @@ export function codexRunner(codexPath: string, timeoutS = 600, pre: string[] = [
       child.stdin.end(prompt, "utf8");
     });
   };
-  return async ({ prompt, conversationId, cwd }) => {
-    let turn = await once(prompt, conversationId, cwd, null);
-    if (turn.failed && /model/i.test(turn.failed)) {
+  return async ({ prompt, conversationId, cwd, model: asked, effort }) => {
+    const choice = checkedChoice(asked, effort);
+    let turn = await once(prompt, conversationId, cwd, choice.model, choice.effort);
+    // The model the user asked for is never swapped for another one.
+    if (turn.failed && !choice.model && /model/i.test(turn.failed)) {
       const refused = /'([^']+)' model/.exec(turn.failed)?.[1] ?? null;
       const model = await recentCodexModel(refused);
-      if (model) turn = await once(prompt, conversationId ?? null, cwd, model);
+      if (model) turn = await once(prompt, conversationId ?? null, cwd, model, choice.effort);
     }
     if (turn.failed) throw new Error(`codex: ${turn.failed}`);
     return { conversationId: turn.conversationId, response: turn.response };
@@ -478,13 +512,14 @@ export async function runDelegate(params: {
         });
         try {
           log(`turn for ${check.code} (messages through ${check.newest})`);
-          let turn = await params.runAgy({ prompt, conversationId: rec.conversation_id, cwd: rec.cwd, mode: rec.mode });
+          const pick = { model: rec.model ?? null, effort: rec.effort ?? null };
+          let turn = await params.runAgy({ prompt, conversationId: rec.conversation_id, cwd: rec.cwd, mode: rec.mode, ...pick });
           // Read again before saving: `handin delegate` may have changed the record while agy ran.
           const now = (await readDelegate(roomDir, memberId)) ?? rec;
           await writeDelegate(roomDir, { ...now, conversation_id: turn.conversationId });
           if (!turn.response.trim()) {
             log("agy ended its turn without a reply; asking once more");
-            turn = await params.runAgy({ prompt: NUDGE_PROMPT, conversationId: turn.conversationId, cwd: rec.cwd, mode: rec.mode });
+            turn = await params.runAgy({ prompt: NUDGE_PROMPT, conversationId: turn.conversationId, cwd: rec.cwd, mode: rec.mode, ...pick });
           }
           // A silent turn is a failed turn, never "nothing to say": the question would go unanswered unseen.
           if (!turn.response.trim()) throw new Error("agy gave no reply");
@@ -512,12 +547,19 @@ export async function runDelegate(params: {
           log(`agy turn failed (${failures}/${maxFailures}): ${why}`);
           // Said in the room, so the question is not lost unseen (its messages already count as read).
           // A fixed note: the error itself (paths, agy's own output) stays in the local log.
+          const refused = e instanceof HelperRefusal;
           await postUnread(roomDir, memberId, check.newest, {
             member_id: memberId,
-            body: "(Could not answer this turn. Ask again if it still matters.)",
+            // A refusal says why (its text is ours, no paths); any other error stays in the local log.
+            body: refused ? `(${e.message})` : "(Could not answer this turn. Ask again if it still matters.)",
             to: answerTo(check.messages, memberId),
+            ...(refused ? { done: true } : {}),
           }).catch(() => undefined);
-          if (failures >= maxFailures) return "failing";
+          if (refused && rec.disposable) {
+            await leaveRoom(memberId, "cannot run here");
+            return "finished";
+          }
+          if (refused || failures >= maxFailures) return "failing";
         }
         lastActive = Date.now();
         lastCount = -1; // look again at once: more may have come while agy ran
@@ -564,8 +606,12 @@ export async function startDelegate(params: {
   keepCwd?: boolean | undefined;
   app?: DelegateApp | undefined;
   disposable?: boolean | undefined;
+  model?: string | undefined;
+  effort?: HelperEffort | undefined;
   cliEntry: string;
 }): Promise<{ name: string; memberId: string; code: string; logPath: string }> {
+  checkedChoice(params.model, params.effort);
+  const choice = { ...(params.model ? { model: params.model } : {}), ...(params.effort ? { effort: params.effort } : {}) };
   const app = params.app ?? "antigravity";
   const name = params.name ?? HELPER_NAMES[app];
   // Already seated (its watcher stopped, or a new task for it): take the seat again instead of a second member.
@@ -579,6 +625,7 @@ export async function startDelegate(params: {
       cwd,
       mode: params.mode ?? had.mode,
       ...(params.disposable !== undefined ? { disposable: params.disposable } : {}),
+      ...choice,
     };
     const logPath = delegateLogPath(roomDir, had.member_id);
     await writeDelegate(roomDir, alive(had.pid) ? rec : { ...rec, pid: await spawnWatcher(params.cliEntry, had.member_id, cwd, logPath) });
@@ -586,7 +633,8 @@ export async function startDelegate(params: {
   }
   const joined = await callGroupTool(
     "handin_join",
-    { code: params.code, name, client: app === "codex" ? "codex-cli" : "antigravity-cli", chat_title: "background helper" },
+    // A one-task helper joins as such, so its answers do not use up the room's AI turns (see chat.ts).
+    { code: params.code, name, client: `${app}-${params.disposable ? "helper" : "cli"}`, chat_title: "background helper" },
     { defaultRoomDir: params.cwd },
   );
   if (!joined.ok) throw new Error(String(joined.json["say_to_user"] ?? joined.json["message"] ?? "could not join"));
@@ -604,6 +652,7 @@ export async function startDelegate(params: {
     pid: null,
     app,
     ...(params.disposable ? { disposable: true } : {}),
+    ...choice,
   };
   const logPath = delegateLogPath(roomDir, memberId);
   if (had && alive(had.pid)) {

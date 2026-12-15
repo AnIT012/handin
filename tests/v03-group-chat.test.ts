@@ -182,6 +182,44 @@ describe("v0.3 group chat: human + 3 AI chats in one room", () => {
     expect((await claude.call("handin_post", { member_id: cId, body: "3" })).isError).toBe(false);
   });
 
+  it("does not count a one-task helper's answers against the turn limit, while the chats asking it still count", async () => {
+    const claude = await agent("claude");
+    const anti = await agent("antigravity");
+    const help = await agent("helper");
+    const c = await claude.call("handin_join", { name: "Claude", max_rounds_per_human: 1 });
+    const a = await anti.call("handin_join", { code: c.json.code, name: "Antigravity" });
+    const h = await help.call("handin_join", { code: c.json.code, name: "Codex background", client: "codex-helper" });
+    for (const body of ["h1", "h2", "h3"]) expect((await help.call("handin_post", { member_id: h.json.member_id, body })).isError).toBe(false);
+    // The two chats still get exactly their 1 + 1, helpers or not.
+    expect((await claude.call("handin_post", { member_id: c.json.member_id, body: "1" })).isError).toBe(false);
+    expect((await help.call("handin_post", { member_id: h.json.member_id, body: "h4" })).isError).toBe(false);
+    expect((await anti.call("handin_post", { member_id: a.json.member_id, body: "2" })).json.ai_replies_left).toBe(0);
+    expect((await claude.call("handin_post", { member_id: c.json.member_id, body: "3" })).json.code).toBe("TURN_LIMIT_REACHED");
+    // The helper can still give its answer.
+    expect((await help.call("handin_post", { member_id: h.json.member_id, body: "h5", done: true })).isError).toBe(false);
+  });
+
+  it("hands a chat that joins a long room only the latest messages, not the whole history", async () => {
+    const claude = await agent("claude");
+    const c = await claude.call("handin_join", { name: "Claude" });
+    for (let i = 1; i <= 15; i += 1) {
+      await claude.call("handin_post", { member_id: c.json.member_id, author: "human", body: `msg ${i} ` + "x".repeat(200) });
+    }
+    const late = await agent("late");
+    const j = await late.call("handin_join", { code: c.json.code, name: "Late" });
+    expect(j.json.messages).toHaveLength(12);
+    expect(j.json.messages[11].body).toMatch(/^msg 15 /);
+    expect(j.json.display).toContain("3 earlier messages are not shown");
+    expect(j.json.state_md).toBeUndefined();
+    // One huge message: still the newest one comes, cut.
+    await claude.call("handin_post", { member_id: c.json.member_id, author: "human", body: "big " + "y".repeat(50_000) });
+    const later = await agent("later");
+    const k = await later.call("handin_join", { code: c.json.code, name: "Later" });
+    expect(k.json.messages).toHaveLength(1);
+    expect(JSON.stringify(k.json).length).toBeLessThan(40_000);
+    expect(k.json.messages[0].body).toMatch(/^big y+\n…\(cut/);
+  }, 20_000);
+
   it("Secret Guard blocks secrets in bodies and attachments before anything is written, and passes clean files", async () => {
     const claude = await agent("claude");
     const c = await claude.call("handin_join", { name: "Claude" });

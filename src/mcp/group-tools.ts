@@ -232,11 +232,37 @@ export function resumeQuestion(r: GroupRoomSummary, nowMs: number): string {
  * Seats a background AI (`handin delegate`) in the room, or takes its seat again, and starts its
  * watcher. Imported when used: the CLI side imports this server too.
  */
-async function startHelper(params: { code: string; task: string; cwd: string; from: string; app: "antigravity" | "codex" }): Promise<{ name: string }> {
-  const { startDelegate } = await import("../cli/delegate.js");
+async function startHelper(params: {
+  code: string;
+  task: string;
+  cwd: string;
+  from: string;
+  app: "antigravity" | "codex";
+  model?: string | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | undefined;
+}): Promise<{ name: string }> {
+  const { startDelegate, findCodex, codexConfigWithTools } = await import("../cli/delegate.js");
+  // Said to the asking chat at once, instead of a helper that joins and then cannot answer.
+  if (params.app === "codex") {
+    if (!(await findCodex())) throw new ChatStoreError("HELPER_UNAVAILABLE", "Codex is not installed on this PC, so it cannot be brought in. Ask Antigravity instead.");
+    if (await codexConfigWithTools(params.cwd)) {
+      throw new ChatStoreError("HELPER_UNAVAILABLE", "This project folder has its own Codex settings, so the Codex helper does not run here. Ask Antigravity instead.");
+    }
+  }
   const cliEntry = process.env["HANDIN_CLI_ENTRY"]?.trim() || fileURLToPath(new URL("../cli/index.js", import.meta.url));
   // Always read-only (plan), and a helper already seated keeps the folder it was given.
-  return startDelegate({ code: params.code, task: `${params.task} (asked by ${params.from})`, cwd: params.cwd, mode: "plan", keepCwd: true, app: params.app, disposable: true, cliEntry });
+  return startDelegate({
+    code: params.code,
+    task: `${params.task} (asked by ${params.from})`,
+    cwd: params.cwd,
+    mode: "plan",
+    keepCwd: true,
+    app: params.app,
+    disposable: true,
+    model: params.model,
+    effort: params.effort,
+    cliEntry,
+  });
 }
 
 async function roomForMember(memberId: string): Promise<{
@@ -317,6 +343,31 @@ async function readUnread(params: {
     }
     await sleep(params.pollMs);
   }
+}
+
+/**
+ * What a chat gets back when it joins or comes back: the latest messages only. A long room once
+ * handed a returning chat ~140k characters (every message twice, plus STATE.md), which filled it.
+ */
+export const JOIN_HISTORY = { messages: 12, chars: 12_000 } as const;
+
+export function recentOnly(unread: ChatMessage[]): { shown: ChatMessage[]; notShown: number } {
+  const shown: ChatMessage[] = [];
+  let chars = 0;
+  for (let i = unread.length - 1; i >= 0; i -= 1) {
+    const m = unread[i]!;
+    if (shown.length >= JOIN_HISTORY.messages) break;
+    if (shown.length > 0 && chars + m.body.length > JOIN_HISTORY.chars) break;
+    // The newest message always comes, cut down if it alone is too long.
+    const body = m.body.length > JOIN_HISTORY.chars ? `${m.body.slice(0, JOIN_HISTORY.chars)}\n…(cut; the user can read it all with handin view)` : m.body;
+    shown.unshift(body === m.body ? m : { ...m, body });
+    chars += body.length;
+  }
+  return { shown, notShown: unread.length - shown.length };
+}
+
+function notShownNote(notShown: number): string {
+  return notShown > 0 ? `\n(${notShown} earlier message${notShown === 1 ? " is" : "s are"} not shown here; the user can read them with handin view.)` : "";
 }
 
 function buildReadResult(params: {
@@ -466,7 +517,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
         if (args.member_id) {
           const { roomDir, meta, projection, member } = await roomForMember(args.member_id);
           const cursor = await readCursor(roomDir, member.member_id);
-          const unread = unreadFor(projection, member.member_id, cursor);
+          const { shown: unread, notShown } = recentOnly(unreadFor(projection, member.member_id, cursor));
           const last = projection.messages[projection.messages.length - 1];
           await writeCursor(roomDir, member.member_id, last?.seq ?? 0, nowMs);
           startChannelPush(roomDir, meta, member.member_id, projection.messages);
@@ -480,10 +531,9 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
               member,
               unread,
               status: "resumed",
-              top: `${member.name} is back in ${code}.`,
+              top: `${member.name} is back in ${code}.${notShownNote(notShown)}`,
               sayToUser: `I'm back in room ${code} with ${names(activeMembers(projection).filter((m) => m.member_id !== member.member_id))}.`,
             }),
-            state_md: await readGroupStateMarkdown(roomDir),
           });
         }
 
@@ -562,7 +612,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
         }
 
         const cursor = await readCursor(roomDir, member.member_id);
-        const unread = unreadFor(projection, member.member_id, cursor);
+        const { shown: unread, notShown } = recentOnly(unreadFor(projection, member.member_id, cursor));
         const last = projection.messages[projection.messages.length - 1];
         await writeCursor(roomDir, member.member_id, last?.seq ?? 0, nowMs);
         startChannelPush(roomDir, meta, member.member_id, projection.messages);
@@ -582,10 +632,10 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
           top = `${member.name} is back in ${code}.`;
           say = `I'm back in room ${code}${others.length > 0 ? ` with ${names(others)}` : ""}.`;
         }
+        top += notShownNote(notShown);
         return okJson({
           ...buildReadResult({ roomDir, meta, projection, member, unread, status, top, sayToUser: say }),
           topic: meta.topic,
-          state_md: await readGroupStateMarkdown(roomDir),
         });
       } catch (e) {
         return toErr(e, "JOIN_FAILED");
@@ -652,9 +702,12 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
       done: z.boolean().optional().describe("This is your last word on the topic (no answer needed). If this room was opened to work something out for another room, also post the conclusion there in one line"),
       wait_reply_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe("After sending, wait up to this long for the next message for you (default 0)"),
       helper: z.enum(["antigravity", "codex"]).optional().describe("Bring in a background AI of this app for this one task; it leaves the room when done"),
+      model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,63}$/).optional().describe("With helper, only when the user names one: the model it should use"),
+      effort: z.enum(["low", "medium", "high", "xhigh"]).optional().describe("With helper, only when the user asks: how hard it should think"),
     },
     async (args) => {
       try {
+        let helperNote: string | null = null;
         if (args.helper) {
           // The message must pass every check (secrets, closed room, turn limit) before anything starts.
           const { projection: p0, meta: m0, member: me0 } = await roomForMember(args.member_id);
@@ -680,13 +733,24 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
           const secrets = scanForSecrets({ texts: [{ location: "message.body", content: args.body }] });
           if (!secrets.clean) throw new SecretGuardError(secrets.findings);
           // Then seated, so the message below is for it and wakes it.
-          const started = await startHelper({
-            code: formatCode(m0.short_code),
-            task: args.body,
-            cwd: ctx.defaultDir,
-            from: me0.name,
-            app: args.helper,
-          });
+          let started: { name: string };
+          try {
+            started = await startHelper({
+              code: formatCode(m0.short_code),
+              task: args.body,
+              cwd: ctx.defaultDir,
+              from: me0.name,
+              app: args.helper,
+              model: args.model,
+              effort: args.effort,
+            });
+          } catch (e) {
+            if (e instanceof ChatStoreError && e.code === "HELPER_UNAVAILABLE") {
+              return errJson(e.code, e.message, { display: `Not sent. ${e.message}`, say_to_user: e.message });
+            }
+            throw e;
+          }
+          helperNote = `${started.name} joined for this and is reading the project now; its answer usually comes in under a minute, here in the room.`;
           args = { ...args, to: [...new Set([...(args.to ?? []).filter((t) => t !== "all"), started.name])] };
         }
         const { roomDir, meta, projection, member } = await roomForMember(args.member_id);
@@ -742,7 +806,8 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
             member: me,
             unread: res.unread,
             status,
-            top: formatChatMessage(sent, code),
+            top: formatChatMessage(sent, code) + (helperNote ? `\n\n(${helperNote})` : ""),
+            ...(helperNote ? { sayToUser: helperNote } : {}),
           }),
           sent_seq: sent.seq,
         });
