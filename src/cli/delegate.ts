@@ -120,32 +120,16 @@ export function agyRunner(agyPath = "agy", timeoutS = 600): RunAgy {
  * `codex exec`; then it is tried once more with the model the Codex app itself last used.
  */
 export function codexRunner(codexPath: string, timeoutS = 600, pre: string[] = []): RunAgy {
-  // Every MCP server Codex would load is turned off for the helper: through handin's own tools it
-  // could otherwise post to rooms itself, and other servers reach beyond reading the project.
-  // If the list cannot be read, no turn runs (never with tools we could not check).
-  let offFlags: Promise<string[]> | null = null;
-  const mcpOff = (cwd: string): Promise<string[]> =>
-    (offFlags ??= new Promise<string[]>((resolve, reject) => {
-      const child = spawn(codexPath, [...pre, "mcp", "list", "--json"], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
-      let out = "";
-      child.stdout.on("data", (c: Buffer) => (out += c.toString("utf8")));
-      child.on("error", reject);
-      child.on("close", () => {
-        try {
-          const list = JSON.parse(out) as Array<{ name?: unknown }>;
-          const names = list.map((x) => x.name).filter((n): n is string => typeof n === "string");
-          if (names.some((n) => !/^[A-Za-z0-9_-]+$/.test(n))) throw new Error("unexpected MCP server name");
-          resolve(names.flatMap((n) => ["-c", `mcp_servers.${n}.enabled=false`]));
-        } catch (e) {
-          offFlags = null;
-          reject(new Error(`could not list Codex's MCP servers: ${e instanceof Error ? e.message : String(e)}`));
-        }
-      });
-    }));
+  // Nothing beyond reading the project: the user's config (with its MCP servers, handin's own
+  // among them, and plugins) is not loaded at all, and ChatGPT connectors (mail, Slack…), plugins
+  // and browser / computer use are off. Checked live: such a run lists no tools but Codex's own.
+  const lockedDown = [
+    "--ignore-user-config",
+    ...["apps", "plugins", "browser_use", "computer_use", "in_app_browser", "image_generation"].flatMap((f) => ["--disable", f]),
+  ];
   const once = async (prompt: string, conversationId: string | null, cwd: string, model: string | null): Promise<AgyTurn & { failed?: string }> => {
-    const off = await mcpOff(cwd);
     return new Promise((resolve, reject) => {
-      const args = [...pre, "exec", "--json", "-s", "read-only", "--skip-git-repo-check", ...off, "-C", cwd];
+      const args = [...pre, "exec", "--json", ...lockedDown, "-s", "read-only", "--skip-git-repo-check", "-C", cwd];
       if (model) args.push("-m", model);
       if (conversationId) args.push("resume", conversationId);
       args.push("-");

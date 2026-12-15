@@ -234,10 +234,6 @@ describe("handin delegate (background partner)", () => {
       script,
       `import { appendFileSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
-if (args[0] === "mcp") {
-  console.log(JSON.stringify([{ name: "handin" }, { name: "node_repl" }]));
-  process.exit(0);
-}
 const prompt = readFileSync(0, "utf8");
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, prompt }) + "\\n");
 const ri = args.indexOf("resume");
@@ -273,10 +269,10 @@ if (!args.includes("-m")) {
     expect(calls).toHaveLength(4); // each turn: refused once, then with the app's model
     for (const c of calls) expect(c.args.slice(c.args.indexOf("-s"), c.args.indexOf("-s") + 2)).toEqual(["-s", "read-only"]);
     expect(calls[1]!.args).toContain("app-model-1");
-    // Every MCP server is off for the helper (it could post to rooms through handin's own tools).
+    // Nothing beyond reading: no user config (MCP servers, handin's own among them), no connectors or plugins.
     for (const c of calls) {
-      expect(c.args).toContain("mcp_servers.handin.enabled=false");
-      expect(c.args).toContain("mcp_servers.node_repl.enabled=false");
+      expect(c.args).toContain("--ignore-user-config");
+      for (const f of ["apps", "plugins", "browser_use", "computer_use"]) expect(c.args.join(" ")).toContain(`--disable ${f}`);
     }
     expect(calls[3]!.args.slice(-3)).toEqual(["resume", "thread-1", "-"]);
     expect(calls[3]!.prompt).toBe("again");
