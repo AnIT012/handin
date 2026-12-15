@@ -409,7 +409,7 @@ describe("view page end and reopen", () => {
     harness.routes["/api/rooms/%23ABCD"] = { ok: true, room };
     harness.run();
     await harness.settle();
-    expect(harness.byId("close-room").textContent).toBe("\u3053\u306e\u90e8\u5c4b\u3092\u7d42\u4e86"); // この部屋を終了
+    expect(harness.byId("close-room").textContent).toBe("\u3053\u306e\u30eb\u30fc\u30e0\u3092\u7d42\u4e86"); // このルームを終了
     expect(harness.byId("close-room").hidden).toBe(false);
     expect(harness.byId("reopen-room").hidden).toBe(true);
 
@@ -450,7 +450,7 @@ describe("view page language and turn line", () => {
     expect(harness.find((e) => e.className === "msg-from")?.textContent).toBe("\u3042\u306a\u305f");
     expect(harness.find((e) => e.className === "msg-via")?.textContent).toBe("Claude \u306e\u30c1\u30e3\u30c3\u30c8\u304b\u3089");
     expect(harness.find((e) => e.className === "turn now")?.textContent).toBe("\u3042\u306a\u305f\u306e\u756a\u3067\u3059");
-    expect(harness.findAll((e) => e.className === "sec").map((e) => e.textContent)).toEqual(["\u52d5\u3044\u3066\u3044\u308b\u90e8\u5c4b", "\u524d\u306e\u90e8\u5c4b"]);
+    expect(harness.findAll((e) => e.className === "sec").map((e) => e.textContent)).toEqual(["\u52d5\u3044\u3066\u3044\u308b\u30eb\u30fc\u30e0", "\u524d\u306e\u30eb\u30fc\u30e0"]);
     expect(harness.find((e) => e.className.split(" ").includes("wait"))?.text()).toContain("\u3042\u306a\u305f\u306e\u756a\u3067\u3059");
   });
 

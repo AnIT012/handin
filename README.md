@@ -10,7 +10,7 @@ Connect your everyday Claude, Codex, and Antigravity chats in the background —
 - **Zero copy-paste between AIs. One short line shares context, code, and screenshots across chats.** — Links the AI apps you already use in the background, so there is no new chat UI to switch to.
 - **Call another company's AI in the background from your current chat.** — Delegate a read-only review or investigation without opening another window; it answers in your chat and leaves automatically (great for using another subscription or free tier).
 - **Run as many topic rooms in parallel as you want, and switch the lead AI anytime.** — Split rooms by topic (`#planning`, `#debug`, `#launch`) per project with full history. There is no fixed parent/child hierarchy: code in Claude, switch to Antigravity for live QA whenever you want.
-- **100% local, no external server. One command to install, one command to remove.** — handin never sends your data through a relay server; rooms stay as plain files on your computer inside the AI tools your company already allows (only the optional phone HQ syncs 3 small mailbox files to a folder you pick). Run `npx handin` to set up, and `npx handin --remove` to undo cleanly without touching your other settings.
+- **100% local, no external server. One command to install, one command to remove.** — handin uses no relay server and keeps rooms as plain files on your computer, so your data stays within the AI tools your company already allows (only the optional phone HQ syncs 3 small mailbox files to a folder you pick). Run `npx handin` to set up, and `npx handin --remove` to undo cleanly without touching your other settings.
 
 ---
 
