@@ -315,6 +315,9 @@ if (!args.includes("-m")) {
     await claude("handin_post", { member_id: a["member_id"], body: "check it", to: ["Codex background"] });
     const agy = fakeAgy(["[DONE] it is fine"]);
     expect(await runDelegate({ memberId: h.memberId, runAgy: agy.run, pollMs: 30 })).toBe("finished");
+    // Codex reads through its shell (read-only sandbox): it is not told to avoid commands.
+    expect(agy.calls[0]!.prompt).toContain("read-only shell commands");
+    expect(agy.calls[0]!.prompt).not.toContain("Never run commands");
     const after = await claude("handin_read", { member_id: a["member_id"] });
     expect(after["members"]).not.toContain("Codex background");
 
