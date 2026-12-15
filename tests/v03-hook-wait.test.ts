@@ -267,14 +267,14 @@ describe("handin hook-wait", () => {
     expect(await waiting).toBe("");
   });
 
-  it("finds an Antigravity chat's seat from its recent join and wakes it", async () => {
+  it("finds an Antigravity chat's seat from its recent join and keeps it going for a message already waiting", async () => {
     const { claude, anti, a, b } = await twoChats();
     await anti("handin_post", { member_id: b["member_id"], body: "what do you think?", to: ["Claude"] });
-    const input = JSON.stringify({ conversationId: "conv-1", terminationReason: "NO_TOOL_CALL", executionNum: 0 });
-    const waiting = runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 });
-    await new Promise((r) => setTimeout(r, 300));
     await claude("handin_post", { member_id: a["member_id"], body: "your turn", to: ["Antigravity"] });
-    const raw = await waiting;
+    const input = JSON.stringify({ conversationId: "conv-1", terminationReason: "NO_TOOL_CALL", executionNum: 0 });
+    const started = Date.now();
+    const raw = await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 });
+    expect(Date.now() - started).toBeLessThan(1500);
     const out = JSON.parse(raw) as Json;
     expect(Object.keys(out).sort()).toEqual(["decision", "reason"]);
     expect(out["decision"]).toBe("continue");
@@ -314,10 +314,9 @@ describe("handin hook-wait", () => {
     await anti("handin_post", { member_id: b["member_id"], body: "what do you think?", to: ["Claude"] });
     const transcript = await transcriptWith(null);
     const input = JSON.stringify({ conversationId: "conv-5", terminationReason: "NO_TOOL_CALL", transcriptPath: transcript });
-    const waiting = runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 });
-    await new Promise((r) => setTimeout(r, 300));
     await claude("handin_post", { member_id: a["member_id"], body: "over to you", to: ["Antigravity"] });
-    expect((JSON.parse(await waiting) as Json)["reason"]).toContain(b["member_id"]);
+    const out = await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 5000, pollMs: 50 });
+    expect((JSON.parse(out) as Json)["reason"]).toContain(b["member_id"]);
   });
 
   it("when turned on, asks once, before waiting, to show room messages the chat read but did not show", async () => {
@@ -458,15 +457,15 @@ describe("handin hook-wait", () => {
       ].join("\n"),
       "utf8",
     );
-    const waiting = runHookWait({
-      client: "antigravity",
-      stdinText: JSON.stringify({ conversationId: "conv-6", terminationReason: "NO_TOOL_CALL", transcriptPath: transcript }),
-      maxWaitMs: 3000,
-      pollMs: 50,
-    });
-    await new Promise((r) => setTimeout(r, 200));
     await claude("handin_post", { member_id: a["member_id"], body: "only you", to: ["Antigravity"] });
-    const out = JSON.parse(await waiting) as Json;
+    const out = JSON.parse(
+      await runHookWait({
+        client: "antigravity",
+        stdinText: JSON.stringify({ conversationId: "conv-6", terminationReason: "NO_TOOL_CALL", transcriptPath: transcript }),
+        maxWaitMs: 3000,
+        pollMs: 50,
+      }),
+    ) as Json;
     expect(Object.keys(out).sort()).toEqual(["decision", "reason"]);
     expect(out["reason"]).toContain(b["member_id"]);
   });
@@ -505,20 +504,16 @@ describe("handin hook-wait", () => {
     expect(Date.now() - started).toBeLessThan(1500);
   }, 20_000);
 
-  it("holds an Antigravity chat for one question at most the hold time in total, not again at every later turn", async () => {
-    const { anti, b } = await twoChats();
+  it("never holds an Antigravity chat, even right after its own question, since its user cannot be seen while held", async () => {
+    const { claude, anti, a, b } = await twoChats();
     const input = JSON.stringify({ conversationId: "conv-10", terminationReason: "NO_TOOL_CALL" });
     await anti("handin_post", { member_id: b["member_id"], body: "are you there?", to: ["Claude"] });
-    // First turn end right after asking: held until the hold time runs out.
-    let started = Date.now();
-    expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 4000, pollMs: 50, antigravityHoldMs: 1000 })).toBe("{}");
-    expect(Date.now() - started).toBeGreaterThanOrEqual(200);
-    expect(Date.now() - started).toBeLessThan(2500);
-    // A later turn about something else while the question is still unanswered: let go at once
-    // (before the fix it was held again, up to the 4 s wait).
-    started = Date.now();
-    expect(await runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 4000, pollMs: 50, antigravityHoldMs: 1000 })).toBe("{}");
-    expect(Date.now() - started).toBeLessThan(1500);
+    const started = Date.now();
+    const waiting = runHookWait({ client: "antigravity", stdinText: input, maxWaitMs: 4000, pollMs: 50 });
+    // The answer comes after the turn ended: it is not waited for (it arrives with the user's next message).
+    setTimeout(() => void claude("handin_post", { member_id: a["member_id"], body: "yes", to: ["Antigravity"] }), 300);
+    expect(await waiting).toBe("{}");
+    expect(Date.now() - started).toBeLessThan(300 + 1000);
   });
 
   it("never holds back an Antigravity chat the user stopped", async () => {

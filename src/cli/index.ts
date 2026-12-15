@@ -33,6 +33,7 @@ import {
 } from "./clients.js";
 import { defaultMaxWaitMs, HOOK_CLIENTS, readAllStdin, runHookWait, type HookClient } from "./hook-wait.js";
 import { runHookPrompt } from "./hook-prompt.js";
+import { agyRunner, runDelegate, startDelegate } from "./delegate.js";
 import { callGroupTool, renderToolResult, runClaude, watchRooms } from "./group-cli.js";
 import { openInBrowser, startViewServer } from "./view-server.js";
 import { networkInterfaces } from "node:os";
@@ -98,6 +99,9 @@ Usage:
   handin post --member <id> --body <text> [--to <name>]... [--author ai|human] [--attach <path>]... [--done] [--wait <ms>] [--json]
   handin read --member <id> [--wait <ms>] [--json]
   handin leave --member <id> [--close] [--reason <text>] [--json]
+
+  Let the Antigravity CLI answer in a room while you are away (reads files, does not edit by default):
+  handin delegate --code <#CODE> --task "<what to do>" [--name <name>] [--dir <path>] [--mode plan|accept-edits]
 `);
 }
 
@@ -289,6 +293,34 @@ async function cmdHookPrompt(parsed: ParsedArgs): Promise<void> {
   if (!client || !HOOK_CLIENTS.includes(client)) return;
   const out = await runHookPrompt({ client, stdinText: await readAllStdin() });
   if (out) process.stdout.write(out + "\n");
+}
+
+/** `handin delegate`: seat a background partner (the Antigravity CLI) in a room; it answers there while you are away. */
+async function cmdDelegate(parsed: ParsedArgs): Promise<void> {
+  const code = strFlag(parsed, "code");
+  const task = strFlag(parsed, "task");
+  if (!code || !task) {
+    console.error('Usage: handin delegate --code <#CODE> --task "<what to do>" [--name <name>] [--dir <path>] [--mode plan|accept-edits]');
+    process.exitCode = 1;
+    return;
+  }
+  const res = await startDelegate({
+    code,
+    task,
+    name: strFlag(parsed, "name"),
+    cwd: resolve(strFlag(parsed, "dir") ?? process.cwd()),
+    mode: strFlag(parsed, "mode"),
+    cliEntry: fileURLToPath(import.meta.url),
+  });
+  console.log(`${res.name} joined ${res.code} and answers there in the background. Log: ${res.logPath}`);
+}
+
+/** `handin delegate-run`: the background partner's watcher (started by `handin delegate`). */
+async function cmdDelegateRun(parsed: ParsedArgs): Promise<void> {
+  const member = strFlag(parsed, "member");
+  if (!member) return;
+  const why = await runDelegate({ memberId: member, runAgy: agyRunner(strFlag(parsed, "agy") ?? "agy") });
+  console.log(`${new Date().toISOString()} stopped: ${why}`);
 }
 
 async function cmdZeroSetup(parsed: ParsedArgs): Promise<void> {
@@ -536,6 +568,12 @@ async function main(): Promise<void> {
         break;
       case "hook-prompt":
         await cmdHookPrompt(parsed);
+        break;
+      case "delegate":
+        await cmdDelegate(parsed);
+        break;
+      case "delegate-run":
+        await cmdDelegateRun(parsed);
         break;
       case "mcp": {
         const rawDir = strFlag(parsed, "dir");

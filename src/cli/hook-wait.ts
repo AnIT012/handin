@@ -264,40 +264,6 @@ export async function checkSeat(memberId: string, wokenThrough = 0): Promise<Sea
   }
 }
 
-/**
- * Antigravity keeps the user's new messages out of the transcript while its Stop hook runs, so
- * the hook cannot see the user and must not hold the chat for long. It holds an Antigravity chat
- * only while that chat's own last room message asks for an answer that has not come yet.
- */
-export const ANTIGRAVITY_MAX_HOLD_MS = 120 * 1000;
-
-/**
- * When this chat's own last room message is a question still waiting for an answer, the time it
- * was asked; otherwise null. Not waiting: it marked the message done, someone wrote after it
- * (even a closing message), or the AIs have used up their replies so nobody will be woken to answer.
- */
-export async function openQuestionAt(memberId: string): Promise<number | null> {
-  try {
-    const { roomDir, meta } = await openGroupRoom(memberId);
-    const { projection } = await loadChat(roomDir, meta);
-    const msgs = projection.messages;
-    let mine = -1;
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      if (msgs[i]!.member_id === memberId) {
-        mine = i;
-        break;
-      }
-    }
-    if (mine < 0 || msgs[mine]!.done) return null;
-    // Any later message from someone else counts as the answer, even one marked done.
-    if (msgs.slice(mine + 1).some((m) => m.member_id !== memberId)) return null;
-    if (remainingAiTurns(projection, meta.policy) <= 0) return null;
-    return msgs[mine]!.at;
-  } catch {
-    return null;
-  }
-}
-
 /** The room messages a wake-up carried, read back from the room. */
 async function deliveredLines(memberId: string, seqs: readonly number[]): Promise<RoomLine[]> {
   if (seqs.length === 0) return [];
@@ -390,8 +356,6 @@ export async function runHookWait(params: {
   pollMs?: number;
   /** Ask the chat to show room messages it received but did not show. Off by default: it cost an extra turn. */
   showCheck?: boolean;
-  /** Antigravity: longest hold for one open question, counted from when it was asked (tests shorten it). */
-  antigravityHoldMs?: number;
 }): Promise<string> {
   const { client } = params;
   const stop = stopOutput(client);
@@ -431,27 +395,12 @@ export async function runHookWait(params: {
     if (client === "claude-code" && transcriptPath && (await userMessagePending(transcriptPath))) return stop;
     let maxWaitMs = Math.max(0, params.maxWaitMs);
     if (client === "antigravity") {
-      // A message already waiting wakes it at once below. Otherwise hold only for its own open
-      // question, and only until the hold time since it was asked: one hold per question in total,
-      // so later turns about something else are never held for it.
-      const first = await checkSeat(seat.memberId, record.seq);
-      if (first.kind !== "wake") {
-        const askedAt = await openQuestionAt(seat.memberId);
-        if (askedAt === null) {
-          // The answer may have landed between the two looks: then wake for it instead of letting go.
-          if ((await checkSeat(seat.memberId, record.seq)).kind !== "wake") return stop;
-        }
-        if (askedAt !== null) {
-          const holdMs = params.antigravityHoldMs ?? ANTIGRAVITY_MAX_HOLD_MS;
-          const left = askedAt + holdMs - Date.now();
-          if (left <= 0) return stop;
-          maxWaitMs = Math.min(maxWaitMs, left);
-        } else {
-          maxWaitMs = Math.min(maxWaitMs, ANTIGRAVITY_MAX_HOLD_MS);
-        }
-      } else {
-        maxWaitMs = Math.min(maxWaitMs, ANTIGRAVITY_MAX_HOLD_MS);
-      }
+      // Never hold an Antigravity chat: it cannot see the user typing while held, so holding blocked
+      // the user. A message already waiting continues the turn at once; anything that comes later
+      // reaches it with the user's next message (the prompt hook), or goes to a background partner
+      // (`handin delegate`) when the user wants the AIs to carry on without them.
+      if ((await checkSeat(seat.memberId, record.seq)).kind !== "wake") return stop;
+      maxWaitMs = 0;
     }
     const deadline = Date.now() + maxWaitMs;
     const pollMs = params.pollMs ?? 1000;
