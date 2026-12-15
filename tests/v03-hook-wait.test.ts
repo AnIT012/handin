@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -140,6 +140,19 @@ describe("reading the two transcript layouts", () => {
       line({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command", args: { CommandLine: q(`npx handin post --member ${A} --body "hi"`), Cwd: q("C:/x") } }] }),
     ].join("\n");
     expect(memberIdsFromTranscript(text, "antigravity")).toEqual([A, B, A]);
+  });
+
+  it("reads Codex: tool calls, and handin calls written inside its exec scripts, never other text", () => {
+    const item = (payload: Json) => line({ type: "response_item", payload });
+    const text = [
+      item({ type: "message", role: "user", content: [{ type: "input_text", text: `use ${B}` }] }),
+      item({ type: "custom_tool_call", call_id: "c1", name: "exec", input: `const r = await tools.handin__handin_join({ name: "Codex", code: "#BN8V" });\ntext(r);` }),
+      item({ type: "custom_tool_call_output", call_id: "c1", output: [{ type: "input_text", text: `Script completed\nOutput:\n{"ok":true,"member_id":"${A}"}` }] }),
+      item({ type: "custom_tool_call", call_id: "c2", name: "exec", input: `// old: member_id: "${B}"\nawait tools.handin__handin_read({ member_id: "${A}", wait_ms: 0 });` }),
+      item({ type: "function_call", call_id: "c3", name: "mcp__handin__handin_post", arguments: JSON.stringify({ member_id: A, body: `not ${B}` }) }),
+      item({ type: "message", role: "assistant", content: [{ type: "output_text", text: `my seat might be ${B}` }] }),
+    ].join("\n");
+    expect(memberIdsFromTranscript(text, "codex")).toEqual([A, A, A]);
   });
 
   it("reads the seat from a handin command Antigravity ran in its shell, and nothing else there", () => {
@@ -528,6 +541,24 @@ describe("handin hook-wait", () => {
     expect(Date.now() - started).toBeLessThan(1500);
   });
 
+  it("never holds a Codex chat, keeps it going for a message already waiting, and answers in Codex's own shape", async () => {
+    const claude = await agent();
+    const codex = await agent();
+    const a = await claude("handin_join", { name: "Claude", client: "claude-code" });
+    const c = await codex("handin_join", { code: a["code"], name: "Codex", client: "codex" });
+    const input = JSON.stringify({ session_id: "s-codex-1", hook_event_name: "Stop", cwd: process.cwd(), stop_hook_active: false, transcript_path: null });
+    // Nothing for it yet: it may stop at once (no output), never held.
+    let started = Date.now();
+    expect(await runHookWait({ client: "codex", stdinText: input, maxWaitMs: 4000, pollMs: 50 })).toBe("");
+    expect(Date.now() - started).toBeLessThan(1500);
+    await claude("handin_post", { member_id: a["member_id"], body: "your turn", to: ["Codex"] });
+    started = Date.now();
+    const out = JSON.parse(await runHookWait({ client: "codex", stdinText: input, maxWaitMs: 4000, pollMs: 50 })) as Json;
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(out["decision"]).toBe("block");
+    expect(out["reason"]).toContain(c["member_id"]);
+  });
+
   it("never holds back an Antigravity chat the user stopped", async () => {
     await twoChats();
     const out = await runHookWait({
@@ -598,6 +629,30 @@ describe("wiring the Stop hook", () => {
     expect(stop[1]["hooks"][0]).toMatchObject({ type: "command", command: cmd, timeout: 600 });
     expect((twice["hooks"] as Json)["PreToolUse"]).toEqual([{ matcher: "Bash" }]);
     expect(twice["model"]).toBe("x");
+  });
+
+  it("writes Codex's hooks.json in Claude Code's shape, with its own command and a short timeout", async () => {
+    const fakeHome = await tempDir("handin-fake-home-");
+    const codexCmd = hookCommand("C:\\node\\node.exe", "C:\\x\\dist\\cli\\index.js", "codex");
+    await mkdir(join(fakeHome, ".codex"), { recursive: true });
+    await writeFile(join(fakeHome, ".codex", "hooks.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "mine" }] }] } }), "utf8");
+    const prevHome = process.env["CODEX_HOME"];
+    delete process.env["CODEX_HOME"];
+    try {
+      await wireStopHook("codex", codexCmd, { home: fakeHome });
+      const res = await wireStopHook("codex", codexCmd, { home: fakeHome });
+      expect(res.configPath).toBe(join(fakeHome, ".codex", "hooks.json"));
+      const doc = JSON.parse(await readFile(res.configPath, "utf8")) as Json;
+      expect(doc["hooks"]["Stop"]).toHaveLength(2);
+      expect(doc["hooks"]["Stop"][0]).toEqual({ hooks: [{ type: "command", command: "mine" }] });
+      expect(doc["hooks"]["Stop"][1]["hooks"][0]).toMatchObject({ command: codexCmd, timeout: 60 });
+      expect(doc["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]).toContain("hook-prompt --client codex");
+      // Claude Code's own entry in a shared file is not mistaken for Codex's.
+      const both = upsertClaudeStopHook(upsertClaudeStopHook({}, cmd), codexCmd, "codex");
+      expect((both["hooks"] as Json)["Stop"]).toHaveLength(2);
+    } finally {
+      if (prevHome !== undefined) process.env["CODEX_HOME"] = prevHome;
+    }
   });
 
   it("adds a named Antigravity hook next to other hooks", () => {

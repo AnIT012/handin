@@ -22,9 +22,9 @@ export { memberIdsFromTranscript } from "./hook-transcript.js";
  * received, then waits (no tokens) until someone in the room speaks to it, and tells the app to
  * keep the turn going. Anything unexpected lets the chat stop as usual.
  */
-export type HookClient = "claude-code" | "antigravity";
+export type HookClient = "claude-code" | "antigravity" | "codex";
 
-export const HOOK_CLIENTS: readonly HookClient[] = ["claude-code", "antigravity"];
+export const HOOK_CLIENTS: readonly HookClient[] = ["claude-code", "antigravity", "codex"];
 
 /** Seats that joined this recently can be claimed by a chat's first Stop hook. */
 const PENDING_SEAT_MAX_AGE_MS = 10 * 60 * 1000;
@@ -50,7 +50,7 @@ export function str(input: Record<string, unknown>, ...keys: string[]): string |
 
 /** The app's own id for this chat, prefixed with the app. */
 export function chatKeyOf(client: HookClient, input: Record<string, unknown>): string | null {
-  const id = client === "claude-code" ? str(input, "session_id", "sessionId") : str(input, "conversationId", "conversation_id");
+  const id = client === "antigravity" ? str(input, "conversationId", "conversation_id") : str(input, "session_id", "sessionId");
   return id ? `${client}:${id}` : null;
 }
 
@@ -68,13 +68,14 @@ export function mustStopAtOnce(client: HookClient, input: Record<string, unknown
  * Claude Code: `decision: "block"` keeps the turn going; no output lets it stop.
  */
 export function continueOutput(client: HookClient, reason: string): string {
-  return client === "claude-code"
-    ? JSON.stringify({ decision: "block", reason })
-    : JSON.stringify({ decision: "continue", reason });
+  // Codex: same as Claude Code (`block` continues the turn with `reason` as the next prompt).
+  return client === "antigravity"
+    ? JSON.stringify({ decision: "continue", reason })
+    : JSON.stringify({ decision: "block", reason });
 }
 
 export function stopOutput(client: HookClient): string {
-  return client === "claude-code" ? "" : "{}";
+  return client === "antigravity" ? "{}" : "";
 }
 
 async function seatIsOpen(memberId: string): Promise<boolean> {
@@ -428,7 +429,8 @@ export async function runHookWait(params: {
     let watchedSize = transcriptPath ? (await userMessageQueued(transcriptPath, Number.MAX_SAFE_INTEGER)).size : 0;
     if (client === "claude-code" && transcriptPath && (await userMessagePending(transcriptPath))) return stop;
     let maxWaitMs = Math.max(0, params.maxWaitMs);
-    if (client === "antigravity") {
+    if (client === "antigravity" || client === "codex") {
+      // Codex: not known to show the user's typing while a Stop hook holds the turn, so it is not held either.
       // Never hold an Antigravity chat: it cannot see the user typing while held, so holding blocked
       // the user. A message already waiting continues the turn at once; anything that comes later
       // reaches it with the user's next message (the prompt hook), or goes to a background partner

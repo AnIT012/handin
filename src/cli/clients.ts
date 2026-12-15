@@ -282,14 +282,16 @@ async function wireOneConfig(
 // instead of polling with a timer. Only apps with a Stop hook that can keep the
 // turn going are listed here.
 
-export type HookClientId = "claude-code" | "antigravity";
+export type HookClientId = "claude-code" | "antigravity" | "codex";
 
-export const HOOK_TIMEOUT_S: Record<HookClientId, number> = { "claude-code": 600, antigravity: 150 };
+/** Codex is never held at Stop (see hook-wait), so its hook needs little time. */
+export const HOOK_TIMEOUT_S: Record<HookClientId, number> = { "claude-code": 600, antigravity: 150, codex: 60 };
 
 /** Antigravity keeps hooks under one named entry; this is ours. */
 export const ANTIGRAVITY_HOOK_NAME = "handin-wait";
 
 export function hookConfigPath(client: HookClientId, home: string = homedir()): string {
+  if (client === "codex") return join(process.env["CODEX_HOME"] ?? join(home, ".codex"), "hooks.json");
   return client === "claude-code"
     ? join(home, ".claude", "settings.json")
     : join(home, ".gemini", "config", "hooks.json");
@@ -301,12 +303,12 @@ export function hookCommand(nodePath: string, cliEntry: string, client: HookClie
   return `${q(nodePath)} ${q(cliEntry)} hook-wait --client ${client}`;
 }
 
-function isOurHookCommand(cmd: unknown): boolean {
-  return typeof cmd === "string" && /\bhook-wait\b/.test(cmd) && /--client\s+claude-code\b/.test(cmd);
+function isOurHookCommand(cmd: unknown, client: HookClientId = "claude-code"): boolean {
+  return typeof cmd === "string" && /\bhook-wait\b/.test(cmd) && new RegExp(`--client\\s+${client}\\b`).test(cmd);
 }
 
-function isOurPromptCommand(cmd: unknown): boolean {
-  return typeof cmd === "string" && /\bhook-prompt\b/.test(cmd) && /--client\s+claude-code\b/.test(cmd);
+function isOurPromptCommand(cmd: unknown, client: HookClientId = "claude-code"): boolean {
+  return typeof cmd === "string" && /\bhook-prompt\b/.test(cmd) && new RegExp(`--client\\s+${client}\\b`).test(cmd);
 }
 
 /** The prompt hook runs before every message the user sends, so it must be quick. */
@@ -335,14 +337,18 @@ function withOurHook(
  * Stop (wait for the room after a turn) and UserPromptSubmit (bring the rooms' unread messages
  * along with the user's next message, so nobody has to say "check the room").
  */
-export function upsertClaudeStopHook(doc: Record<string, unknown>, command: string): Record<string, unknown> {
+export function upsertClaudeStopHook(
+  doc: Record<string, unknown>,
+  command: string,
+  client: "claude-code" | "codex" = "claude-code",
+): Record<string, unknown> {
   const hooks = doc["hooks"] && typeof doc["hooks"] === "object" ? { ...(doc["hooks"] as Record<string, unknown>) } : {};
-  hooks["Stop"] = withOurHook(hooks["Stop"], isOurHookCommand, {
+  hooks["Stop"] = withOurHook(hooks["Stop"], (c) => isOurHookCommand(c, client), {
     type: "command",
     command,
-    timeout: HOOK_TIMEOUT_S["claude-code"],
+    timeout: HOOK_TIMEOUT_S[client],
   });
-  hooks["UserPromptSubmit"] = withOurHook(hooks["UserPromptSubmit"], isOurPromptCommand, {
+  hooks["UserPromptSubmit"] = withOurHook(hooks["UserPromptSubmit"], (c) => isOurPromptCommand(c, client), {
     type: "command",
     command: command.replace(/\bhook-wait\b/, "hook-prompt"),
     timeout: PROMPT_HOOK_TIMEOUT_S,
@@ -382,7 +388,8 @@ export async function wireStopHook(
     const raw = await readFile(configPath, "utf8");
     if (raw.trim().length > 0) doc = JSON.parse(raw) as Record<string, unknown>;
   }
-  const next = client === "claude-code" ? upsertClaudeStopHook(doc, command) : upsertAntigravityStopHook(doc, command);
+  // Codex reads the same hooks.json shape as Claude Code's settings (events, matcher groups, handlers).
+  const next = client === "antigravity" ? upsertAntigravityStopHook(doc, command) : upsertClaudeStopHook(doc, command, client);
   if (options.dryRun) return { client, configPath, backupPath: null };
 
   await mkdir(dirname(configPath), { recursive: true });

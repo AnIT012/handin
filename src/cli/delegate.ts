@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { formatChatMessages, type ChatMessage } from "../core/chat.js";
 import { countChatEvents, formatCode, listRooms, loadChat, openGroupRoom, rewindCursor, writeCursor, type GroupRoomMeta } from "../store/chat-store.js";
@@ -32,7 +33,19 @@ export interface DelegateRecord {
   pid: number | null;
   /** "hq": the commander of an HQ room, told what the other rooms on this PC are doing. */
   role?: "hq";
+  /** Which app answers: Antigravity (`agy`, the default) or Codex (`codex exec`). */
+  app?: DelegateApp;
+  /** Used for one task: leaves the room once it is done, or after a quiet while. */
+  disposable?: boolean;
 }
+
+export type DelegateApp = "antigravity" | "codex";
+export const HELPER_NAMES: Record<DelegateApp, string> = {
+  antigravity: "Antigravity background",
+  codex: "Codex background",
+};
+/** A one-task helper leaves after this long with nothing for it. */
+export const DISPOSABLE_IDLE_MS = 10 * 60 * 1000;
 
 export interface AgyTurn {
   conversationId: string;
@@ -98,6 +111,136 @@ export function agyRunner(agyPath = "agy", timeoutS = 600): RunAgy {
         }
       });
     });
+}
+
+/**
+ * Runs one Codex turn (`codex exec`, read-only sandbox): a new thread, or the next turn of its own.
+ * The prompt goes in on stdin, so its length is not bound by the command line.
+ * Seen live: the model named in config.toml can be one the ChatGPT sign-in does not allow in
+ * `codex exec`; then it is tried once more with the model the Codex app itself last used.
+ */
+export function codexRunner(codexPath: string, timeoutS = 600, pre: string[] = []): RunAgy {
+  const once = (prompt: string, conversationId: string | null, cwd: string, model: string | null): Promise<AgyTurn & { failed?: string }> =>
+    new Promise((resolve, reject) => {
+      const args = [...pre, "exec", "--json", "-s", "read-only", "--skip-git-repo-check", "-C", cwd];
+      if (model) args.push("-m", model);
+      if (conversationId) args.push("resume", conversationId);
+      args.push("-");
+      const child = spawn(codexPath, args, { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      const timer = setTimeout(() => child.kill(), timeoutS * 1000);
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (c: Buffer) => (out += c.toString("utf8")));
+      child.stderr.on("data", (c: Buffer) => (err += c.toString("utf8")));
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        let thread: string | null = conversationId;
+        let text = "";
+        let failed: string | undefined;
+        for (const line of out.split(/\r?\n/)) {
+          let ev: Record<string, unknown>;
+          try {
+            ev = JSON.parse(line) as Record<string, unknown>;
+          } catch {
+            continue;
+          }
+          if (ev["type"] === "thread.started" && typeof ev["thread_id"] === "string") thread = ev["thread_id"];
+          const item = ev["item"] as Record<string, unknown> | undefined;
+          if (ev["type"] === "item.completed" && item?.["type"] === "agent_message" && typeof item["text"] === "string") text = item["text"];
+          if (ev["type"] === "turn.failed") {
+            const e = ev["error"] as Record<string, unknown> | undefined;
+            failed = String(e?.["message"] ?? "turn failed");
+          }
+        }
+        if (!thread) return reject(new Error(`codex failed (exit ${code}): ${err.slice(0, 300)}`));
+        resolve({ conversationId: thread, response: failed ? "" : text, ...(failed ? { failed } : {}) });
+      });
+      child.stdin.end(prompt, "utf8");
+    });
+  return async ({ prompt, conversationId, cwd }) => {
+    let turn = await once(prompt, conversationId, cwd, null);
+    if (turn.failed && /model/i.test(turn.failed)) {
+      const model = await recentCodexModel();
+      if (model) turn = await once(prompt, conversationId ?? null, cwd, model);
+    }
+    if (turn.failed) throw new Error(`codex: ${turn.failed}`);
+    return { conversationId: turn.conversationId, response: turn.response };
+  };
+}
+
+/** The model of the newest Codex session on this PC (what the Codex app is using now), if any. */
+export async function recentCodexModel(home = process.env["CODEX_HOME"] ?? join(homedir(), ".codex")): Promise<string | null> {
+  const newest = async (dir: string): Promise<string | null> => {
+    try {
+      const names = (await readdir(dir)).sort();
+      return names.length ? join(dir, names[names.length - 1]!) : null;
+    } catch {
+      return null;
+    }
+  };
+  let p: string | null = join(home, "sessions");
+  for (let depth = 0; depth < 3 && p; depth++) p = await newest(p); // year / month / day
+  if (!p) return null;
+  try {
+    const files = (await readdir(p)).filter((f) => f.endsWith(".jsonl"));
+    const stats = await Promise.all(files.map(async (f) => ({ f, t: (await stat(join(p!, f))).mtimeMs })));
+    stats.sort((a, b) => b.t - a.t);
+    for (const { f } of stats) {
+      const fh = await open(join(p, f), "r");
+      try {
+        const buf = Buffer.alloc(256 * 1024);
+        const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+        const m = /"model":"([A-Za-z0-9._-]+)"/.exec(buf.subarray(0, bytesRead).toString("utf8"));
+        if (m) return m[1]!;
+      } finally {
+        await fh.close();
+      }
+    }
+  } catch {
+    // no sessions to learn from
+  }
+  return null;
+}
+
+/** Where the `codex` command is: HANDIN_CODEX, then PATH, then the Codex app's own copy (Windows). */
+export async function findCodex(): Promise<string | null> {
+  const fromEnv = process.env["HANDIN_CODEX"]?.trim();
+  if (fromEnv) return fromEnv;
+  const run = (cmd: string, args: string[]): Promise<string> =>
+    new Promise((resolve) => {
+      const c = spawn(cmd, args, { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+      let out = "";
+      c.stdout.on("data", (b: Buffer) => (out += b.toString("utf8")));
+      c.on("error", () => resolve(""));
+      c.on("close", () => resolve(out.trim()));
+    });
+  const onPath = (await run(process.platform === "win32" ? "where" : "which", ["codex"])).split(/\r?\n/)[0]?.trim();
+  if (onPath) return onPath;
+  if (process.platform === "win32") {
+    const loc = await run("powershell", ["-NoProfile", "-Command", "(Get-AppxPackage OpenAI.Codex).InstallLocation"]);
+    if (loc) {
+      const exe = join(loc, "app", "resources", "codex.exe");
+      try {
+        await stat(exe);
+        return exe;
+      } catch {
+        // not there in this version
+      }
+    }
+  }
+  return null;
+}
+
+/** The runner for a record's app. */
+export async function runnerFor(app: DelegateApp | undefined, agyPath = "agy"): Promise<RunAgy> {
+  if (app !== "codex") return agyRunner(agyPath);
+  const exe = await findCodex();
+  if (!exe) throw new Error("Codex is not installed on this PC (set HANDIN_CODEX to its codex command)");
+  return codexRunner(exe);
 }
 
 /** What one turn of the background partner is told. Room words stay inside markers, as data. */
@@ -199,7 +342,7 @@ export async function runDelegate(params: {
   pollMs?: number;
   idleMs?: number;
   maxFailures?: number;
-}): Promise<"gone" | "idle" | "failing"> {
+}): Promise<"gone" | "idle" | "failing" | "finished"> {
   const { memberId } = params;
   const pollMs = params.pollMs ?? 1000;
   const idleMs = params.idleMs ?? 30 * 60 * 1000;
@@ -208,6 +351,7 @@ export async function runDelegate(params: {
   // The watcher writes its own process id, so `handin delegate` never starts a second one.
   const mine = await readDelegate(roomDir, memberId);
   if (mine) await writeDelegate(roomDir, { ...mine, pid: process.pid });
+  const disposable = mine?.disposable === true;
   let lastActive = Date.now();
   let failures = 0;
   let lastCount = -1;
@@ -266,6 +410,10 @@ export async function runDelegate(params: {
             });
             log(res.ok ? `posted${done ? " (done)" : ""}` : `not posted: ${String(res.json["code"])}`);
           }
+          if (done && rec.disposable) {
+            await leaveRoom(memberId, "finished the task");
+            return "finished";
+          }
         } catch (e) {
           failures += 1;
           const why = e instanceof Error ? e.message : String(e);
@@ -284,9 +432,19 @@ export async function runDelegate(params: {
         continue;
       }
     }
-    if (Date.now() - lastActive > idleMs) return "idle";
+    const quiet = Date.now() - lastActive;
+    if (disposable && quiet > Math.min(idleMs, DISPOSABLE_IDLE_MS)) {
+      await leaveRoom(memberId, "nothing more for me");
+      return "finished";
+    }
+    if (quiet > idleMs) return "idle";
     await sleep(pollMs);
   }
+}
+
+/** A one-task helper leaves the room by itself; the record stays for the log. */
+async function leaveRoom(memberId: string, reason: string): Promise<void> {
+  await callGroupTool("handin_leave", { member_id: memberId, reason }).catch(() => undefined);
 }
 
 /** True while a process with this id is running. */
@@ -312,22 +470,31 @@ export async function startDelegate(params: {
   mode?: string | undefined;
   /** A seat taken again keeps its own folder (a helper asked for from a chat). */
   keepCwd?: boolean | undefined;
+  app?: DelegateApp | undefined;
+  disposable?: boolean | undefined;
   cliEntry: string;
 }): Promise<{ name: string; memberId: string; code: string; logPath: string }> {
-  const name = params.name ?? "Antigravity background";
+  const app = params.app ?? "antigravity";
+  const name = params.name ?? HELPER_NAMES[app];
   // Already seated (its watcher stopped, or a new task for it): take the seat again instead of a second member.
   const seated = await seatedDelegate(params.code, name);
   if (seated) {
     const { roomDir, meta, rec: had } = seated;
     const cwd = params.keepCwd ? had.cwd : params.cwd;
-    const rec: DelegateRecord = { ...had, task: params.task, cwd, mode: params.mode ?? had.mode };
+    const rec: DelegateRecord = {
+      ...had,
+      task: params.task,
+      cwd,
+      mode: params.mode ?? had.mode,
+      ...(params.disposable !== undefined ? { disposable: params.disposable } : {}),
+    };
     const logPath = delegateLogPath(roomDir, had.member_id);
     await writeDelegate(roomDir, alive(had.pid) ? rec : { ...rec, pid: await spawnWatcher(params.cliEntry, had.member_id, cwd, logPath) });
     return { name, memberId: had.member_id, code: formatCode(meta.short_code), logPath };
   }
   const joined = await callGroupTool(
     "handin_join",
-    { code: params.code, name, client: "antigravity-cli", chat_title: "background helper" },
+    { code: params.code, name, client: app === "codex" ? "codex-cli" : "antigravity-cli", chat_title: "background helper" },
     { defaultRoomDir: params.cwd },
   );
   if (!joined.ok) throw new Error(String(joined.json["say_to_user"] ?? joined.json["message"] ?? "could not join"));
@@ -343,6 +510,8 @@ export async function startDelegate(params: {
     conversation_id: had?.conversation_id ?? null,
     started_at: Date.now(),
     pid: null,
+    app,
+    ...(params.disposable ? { disposable: true } : {}),
   };
   const logPath = delegateLogPath(roomDir, memberId);
   if (had && alive(had.pid)) {

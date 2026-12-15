@@ -232,11 +232,11 @@ export function resumeQuestion(r: GroupRoomSummary, nowMs: number): string {
  * Seats a background AI (`handin delegate`) in the room, or takes its seat again, and starts its
  * watcher. Imported when used: the CLI side imports this server too.
  */
-async function startHelper(params: { code: string; task: string; cwd: string; from: string }): Promise<{ name: string }> {
+async function startHelper(params: { code: string; task: string; cwd: string; from: string; app: "antigravity" | "codex" }): Promise<{ name: string }> {
   const { startDelegate } = await import("../cli/delegate.js");
   const cliEntry = process.env["HANDIN_CLI_ENTRY"]?.trim() || fileURLToPath(new URL("../cli/index.js", import.meta.url));
   // Always read-only (plan), and a helper already seated keeps the folder it was given.
-  return startDelegate({ code: params.code, task: `${params.task} (asked by ${params.from})`, cwd: params.cwd, mode: "plan", keepCwd: true, cliEntry });
+  return startDelegate({ code: params.code, task: `${params.task} (asked by ${params.from})`, cwd: params.cwd, mode: "plan", keepCwd: true, app: params.app, disposable: true, cliEntry });
 }
 
 async function roomForMember(memberId: string): Promise<{
@@ -639,7 +639,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
   server.tool(
     "handin_post",
     "Say something in your room. Show the user what you are sending first. `to` names who should answer (default: everyone). When the user tells you something for the room, pass their words with author=\"human\". Files are shared only after a secret check. Returns new messages in `display`; with wait_reply_ms it then waits for the next message for you. " +
-      "When the user asks you to have another AI do something with you (\"do this with Antigravity\", \"you two handle it\"), set helper: a background AI of that app joins the room, takes this message as its task and answers here; it reads the project but does not edit files.",
+      "When the user asks you to have another AI do something with you (\"do this with Antigravity\", \"ask Codex\", \"you two handle it\"), set helper: a background AI of that app joins the room for this one task, answers here, reads the project but does not edit files, and leaves when done.",
     {
       member_id: z.string().min(1).describe("Your member_id from handin_join"),
       body: z.string().describe("The message, in full"),
@@ -651,7 +651,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
         .describe("Files to share: only from this project folder or the temp folder, up to 10 MB, binaries only as images/PDF"),
       done: z.boolean().optional().describe("This is your last word on the topic (no answer needed). If this room was opened to work something out for another room, also post the conclusion there in one line"),
       wait_reply_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe("After sending, wait up to this long for the next message for you (default 0)"),
-      helper: z.enum(["antigravity"]).optional().describe("Bring in a background AI of this app to work on this message with you"),
+      helper: z.enum(["antigravity", "codex"]).optional().describe("Bring in a background AI of this app for this one task; it leaves the room when done"),
     },
     async (args) => {
       try {
@@ -685,6 +685,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
             task: args.body,
             cwd: ctx.defaultDir,
             from: me0.name,
+            app: args.helper,
           });
           args = { ...args, to: [...new Set([...(args.to ?? []).filter((t) => t !== "all"), started.name])] };
         }

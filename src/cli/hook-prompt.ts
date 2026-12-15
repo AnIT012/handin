@@ -75,6 +75,7 @@ export function emptyPromptOutput(client: HookClient): string {
  */
 export function promptOutput(client: HookClient, context: string): string {
   if (!context) return emptyPromptOutput(client);
+  // Codex takes the same UserPromptSubmit shape as Claude Code.
   return client === "antigravity"
     ? JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: context } }] })
     : JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } });

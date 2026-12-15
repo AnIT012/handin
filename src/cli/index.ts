@@ -33,7 +33,7 @@ import {
 } from "./clients.js";
 import { defaultMaxWaitMs, HOOK_CLIENTS, readAllStdin, runHookWait, type HookClient } from "./hook-wait.js";
 import { runHookPrompt } from "./hook-prompt.js";
-import { agyRunner, runDelegate, startDelegate } from "./delegate.js";
+import { agyRunner, readDelegate, runDelegate, runnerFor, startDelegate } from "./delegate.js";
 import { processAlive, runHq, setupHq } from "./hq.js";
 import { callGroupTool, renderToolResult, runClaude, watchRooms } from "./group-cli.js";
 import { openInBrowser, startViewServer } from "./view-server.js";
@@ -102,7 +102,7 @@ Usage:
   handin leave --member <id> [--close] [--reason <text>] [--json]
 
   Let the Antigravity CLI answer in a room while you are away (reads files, does not edit by default):
-  handin delegate --code <#CODE> --task "<what to do>" [--name <name>] [--dir <path>] [--mode plan|accept-edits]
+  handin delegate --code <#CODE> --task "<what to do>" [--app antigravity|codex] [--name <name>] [--dir <path>] [--mode plan|accept-edits (Antigravity only; Codex is always read-only)]
   An HQ room you reach from your phone through Duet (Dropbox), with a commander that knows every room here:
   handin hq --dir <folder Duet can reach> [--topic "<what it is for>"] [--cwd <project folder>]
 `);
@@ -303,7 +303,7 @@ async function cmdDelegate(parsed: ParsedArgs): Promise<void> {
   const code = strFlag(parsed, "code");
   const task = strFlag(parsed, "task");
   if (!code || !task) {
-    console.error('Usage: handin delegate --code <#CODE> --task "<what to do>" [--name <name>] [--dir <path>] [--mode plan|accept-edits]');
+    console.error('Usage: handin delegate --code <#CODE> --task "<what to do>" [--app antigravity|codex] [--name <name>] [--dir <path>] [--mode plan|accept-edits (Antigravity only; Codex is always read-only)]');
     process.exitCode = 1;
     return;
   }
@@ -313,6 +313,7 @@ async function cmdDelegate(parsed: ParsedArgs): Promise<void> {
     name: strFlag(parsed, "name"),
     cwd: resolve(strFlag(parsed, "dir") ?? process.cwd()),
     mode: strFlag(parsed, "mode"),
+    app: strFlag(parsed, "app") === "codex" ? "codex" : "antigravity",
     cliEntry: fileURLToPath(import.meta.url),
   });
   console.log(`${res.name} joined ${res.code} and answers there in the background. Log: ${res.logPath}`);
@@ -322,7 +323,9 @@ async function cmdDelegate(parsed: ParsedArgs): Promise<void> {
 async function cmdDelegateRun(parsed: ParsedArgs): Promise<void> {
   const member = strFlag(parsed, "member");
   if (!member) return;
-  const why = await runDelegate({ memberId: member, runAgy: agyRunner(strFlag(parsed, "agy") ?? "agy") });
+  const { roomDir } = await openGroupRoom(member);
+  const rec = await readDelegate(roomDir, member);
+  const why = await runDelegate({ memberId: member, runAgy: await runnerFor(rec?.app, strFlag(parsed, "agy") ?? "agy") });
   console.log(`${new Date().toISOString()} stopped: ${why}`);
 }
 

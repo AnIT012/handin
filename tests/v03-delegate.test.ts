@@ -1,11 +1,11 @@
-import { mkdir, mkdtemp, rm, writeFile as writeTextFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile as readTextFile, rm, writeFile as writeTextFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHandinMcpServer } from "../src/index.js";
-import { NUDGE_PROMPT, readDelegate, runDelegate, startDelegate, writeDelegate, type RunAgy } from "../src/cli/delegate.js";
+import { codexRunner, NUDGE_PROMPT, readDelegate, runDelegate, startDelegate, writeDelegate, type RunAgy } from "../src/cli/delegate.js";
 import { openGroupRoom } from "../src/store/chat-store.js";
 
 /**
@@ -225,6 +225,69 @@ describe("handin delegate (background partner)", () => {
     await until(async () => (await claude("handin_read", { member_id: a["member_id"] }))["messages"]?.some?.((m: Json) => /looks right/.test(m["body"])) ?? false);
     await claude("handin_leave", { member_id: a["member_id"], close_room: true });
     expect(await running).toBe("gone");
+  });
+
+  it("runs Codex read-only, keeps its own thread, and falls back to the app's model when the configured one is refused", async () => {
+    const script = join(home, "fake-codex.mjs");
+    const log = join(home, "codex-calls.jsonl");
+    await writeTextFile(
+      script,
+      `import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const prompt = readFileSync(0, "utf8");
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, prompt }) + "\\n");
+const ri = args.indexOf("resume");
+const thread = ri >= 0 ? args[ri + 1] : "thread-1";
+console.log(JSON.stringify({ type: "thread.started", thread_id: thread }));
+if (!args.includes("-m")) {
+  console.log(JSON.stringify({ type: "turn.failed", error: { message: "The 'x' model is not supported when using Codex with a ChatGPT account." } }));
+} else {
+  console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "answer to: " + prompt.trim() } }));
+}
+`,
+      "utf8",
+    );
+    const codexHome = join(home, "codexhome");
+    const day = join(codexHome, "sessions", "2026", "12", "15");
+    await mkdir(day, { recursive: true });
+    await writeTextFile(join(day, "rollout-a.jsonl"), JSON.stringify({ type: "event_msg", payload: { model: "app-model-1" } }) + "\n", "utf8");
+    process.env["CODEX_HOME"] = codexHome;
+    try {
+      const run = codexRunner(process.execPath, 30, [script]);
+      const first = await run({ prompt: "hello", conversationId: null, cwd: home, mode: "plan" });
+      expect(first).toEqual({ conversationId: "thread-1", response: "answer to: hello" });
+      const second = await run({ prompt: "again", conversationId: "thread-1", cwd: home, mode: "plan" });
+      expect(second.response).toBe("answer to: again");
+    } finally {
+      delete process.env["CODEX_HOME"];
+    }
+    const calls = (await readTextFile(log, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { args: string[]; prompt: string });
+    expect(calls).toHaveLength(4); // each turn: refused once, then with the app's model
+    for (const c of calls) expect(c.args.slice(c.args.indexOf("-s"), c.args.indexOf("-s") + 2)).toEqual(["-s", "read-only"]);
+    expect(calls[1]!.args).toContain("app-model-1");
+    expect(calls[3]!.args.slice(-3)).toEqual(["resume", "thread-1", "-"]);
+    expect(calls[3]!.prompt).toBe("again");
+  });
+
+  it("a one-task helper leaves the room when it is done, or after a quiet while", async () => {
+    const claude = await agent();
+    const a = await claude("handin_join", { name: "Claude", client: "claude-code" });
+    const entry = join(home, "noop.js");
+    await writeTextFile(entry, "", "utf8");
+    const h = await startDelegate({ code: a["code"], task: "check it", cwd: home, cliEntry: entry, app: "codex", disposable: true });
+    expect(h.name).toBe("Codex background");
+    const { roomDir } = await openGroupRoom(a["code"]);
+    expect(await readDelegate(roomDir, h.memberId)).toMatchObject({ app: "codex", disposable: true });
+    await claude("handin_post", { member_id: a["member_id"], body: "check it", to: ["Codex background"] });
+    const agy = fakeAgy(["[DONE] it is fine"]);
+    expect(await runDelegate({ memberId: h.memberId, runAgy: agy.run, pollMs: 30 })).toBe("finished");
+    const after = await claude("handin_read", { member_id: a["member_id"] });
+    expect(after["members"]).not.toContain("Codex background");
+
+    // Never asked anything: it leaves after the quiet while instead of waiting for half an hour.
+    const h2 = await startDelegate({ code: a["code"], task: "maybe later", cwd: home, cliEntry: entry, name: "Codex background 2", app: "codex", disposable: true });
+    expect(await runDelegate({ memberId: h2.memberId, runAgy: fakeAgy([]).run, pollMs: 20, idleMs: 200 })).toBe("finished");
+    expect((await claude("handin_read", { member_id: a["member_id"] }))["members"]).not.toContain("Codex background 2");
   });
 
   it("takes its seat again when started a second time, instead of a second member or an error", async () => {
