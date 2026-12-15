@@ -388,7 +388,25 @@ export async function runHookWait(params: {
     }
     await writeWake(seat.chatKey, record);
 
-    const { roomDir } = await openGroupRoom(seat.memberId);
+    // Every open room this chat sits in is watched (design in one, debugging in another); the seat
+    // above comes first. Each seat keeps its own record of what it was woken for.
+    const ids = [seat.memberId, ...(await findSeats(client, input, Date.now(), events)).filter((id) => id !== seat.memberId)];
+    const keyOf = (id: string) => (id === seat.memberId ? seat.chatKey : `${seat.chatKey}|${id}`);
+    const watched: Array<{ memberId: string; roomDir: string; record: WakeRecord; lastCount: number }> = [];
+    for (const id of ids) {
+      try {
+        const { roomDir } = await openGroupRoom(id);
+        const rec =
+          id === seat.memberId
+            ? record
+            : ((await readWake(keyOf(id), id)) ?? { member_id: id, seq: 0, delivered: [], nag: null, at: Date.now() });
+        watched.push({ memberId: id, roomDir, record: rec, lastCount: -1 });
+      } catch {
+        // a room that cannot be opened is not watched
+      }
+    }
+    if (watched.length === 0) return stop;
+
     // The user writing to this chat directly ends the wait at once, so their message is not held.
     const transcriptPath = str(input, "transcript_path", "transcriptPath");
     let watchedSize = transcriptPath ? (await userMessageQueued(transcriptPath, Number.MAX_SAFE_INTEGER)).size : 0;
@@ -399,29 +417,33 @@ export async function runHookWait(params: {
       // the user. A message already waiting continues the turn at once; anything that comes later
       // reaches it with the user's next message (the prompt hook), or goes to a background partner
       // (`handin delegate`) when the user wants the AIs to carry on without them.
-      if ((await checkSeat(seat.memberId, record.seq)).kind !== "wake") return stop;
       maxWaitMs = 0;
     }
     const deadline = Date.now() + maxWaitMs;
     const pollMs = params.pollMs ?? 1000;
-    let lastCount = -1;
     for (;;) {
-      const count = await countChatEvents(roomDir);
-      if (count !== lastCount) {
-        lastCount = count;
-        const check = await checkSeat(seat.memberId, record.seq);
+      for (let k = 0; k < watched.length; k++) {
+        const w = watched[k]!;
+        const count = await countChatEvents(w.roomDir);
+        if (count === w.lastCount) continue;
+        w.lastCount = count;
+        const check = await checkSeat(w.memberId, w.record.seq);
         if (check.kind === "wake") {
           const { kept, text, left } = fitMessages(check.messages, (m) => renderRoomMessage(m, check.roomDir, check.code));
-          await writeWake(seat.chatKey, {
-            ...record,
+          await writeWake(keyOf(w.memberId), {
+            ...w.record,
             seq: check.newest,
-            delivered: kept.filter((m) => m.member_id !== seat.memberId).map((m) => m.seq),
+            delivered: kept.filter((m) => m.member_id !== w.memberId).map((m) => m.seq),
             at: Date.now(),
           });
           return continueOutput(client, wakeReason(check.code, check.memberId, text, left));
         }
-        if (check.kind === "gone") return stop;
+        if (check.kind === "gone") {
+          watched.splice(k, 1);
+          k--;
+        }
       }
+      if (watched.length === 0) return stop;
       if (transcriptPath) {
         const q = await userMessageQueued(transcriptPath, watchedSize);
         if (q.queued) return stop;

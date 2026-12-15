@@ -205,6 +205,30 @@ describe("handin hook-prompt in Antigravity (PreInvocation)", () => {
   });
 });
 
+describe("the Stop hook with several rooms", () => {
+  it("wakes the chat for a message in any room it sits in, not only the one it used last", async () => {
+    const claude = await agent();
+    const anti = await agent();
+    const r1 = await claude("handin_join", { name: "Claude", client: "claude-code", topic: "design" });
+    const r1b = await anti("handin_join", { name: "Antigravity", client: "antigravity", code: r1["code"] });
+    const r2 = await claude("handin_join", { name: "Claude", client: "claude-code", topic: "debug" });
+    await anti("handin_join", { name: "Antigravity", client: "antigravity", code: r2["code"] });
+    // The chat used the debug room last; the question comes in the design room.
+    const transcript = await transcriptWith([r1["member_id"], r2["member_id"]]);
+    const stop = JSON.stringify({ session_id: "s-multi", transcript_path: transcript, hook_event_name: "Stop" });
+    const waiting = runHookWait({ client: "claude-code", stdinText: stop, maxWaitMs: 4000, pollMs: 50 });
+    await new Promise((r) => setTimeout(r, 300));
+    await anti("handin_post", { member_id: r1b["member_id"], body: "design question: three tabs or two?", to: ["Claude"] });
+    const out = JSON.parse(await waiting) as Json;
+    expect(out["decision"]).toBe("block");
+    expect(out["reason"]).toContain("design question");
+    expect(out["reason"]).toContain(r1["code"]);
+    expect(out["reason"]).toContain(r1["member_id"]);
+    // Woken once for it: the next Stop does not wake for the same message again.
+    expect(await runHookWait({ client: "claude-code", stdinText: stop, maxWaitMs: 400, pollMs: 50 })).toBe("");
+  });
+});
+
 describe("files shared in a room", () => {
   it("reach the other chat as full paths it can open", async () => {
     const work = await tempDir("handin-work-");
