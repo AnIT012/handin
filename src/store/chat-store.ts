@@ -298,6 +298,17 @@ export async function writeCursor(
   await atomicWriteFile(join(roomDir, "cursors", `${memberId}.json`), JSON.stringify(next) + "\n");
 }
 
+/**
+ * Puts a member's cursor back to exactly this seq. Only for a member that posts without reading
+ * (the background partner): posting marks everything up to then as read, including messages its
+ * agent never saw.
+ */
+export async function rewindCursor(roomDir: string, memberId: string, lastReadSeq: number, nowMs: number = Date.now()): Promise<void> {
+  await mkdir(join(roomDir, "cursors"), { recursive: true });
+  const next: CursorDoc = { last_read_seq: lastReadSeq, last_seen_at: nowMs };
+  await atomicWriteFile(join(roomDir, "cursors", `${memberId}.json`), JSON.stringify(next) + "\n");
+}
+
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
 /** Binary attachments are only accepted for these (screenshots, PDFs); other binaries cannot be scanned. */

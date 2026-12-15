@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { formatChatMessages, type ChatMessage } from "../core/chat.js";
-import { countChatEvents, formatCode, loadChat, openGroupRoom, writeCursor, type GroupRoomMeta } from "../store/chat-store.js";
+import { countChatEvents, formatCode, loadChat, openGroupRoom, rewindCursor, writeCursor, type GroupRoomMeta } from "../store/chat-store.js";
 import { callGroupTool } from "./group-cli.js";
 import { checkSeat, fitMessages, renderRoomMessage, roomBlock } from "./hook-wait.js";
 
@@ -140,6 +140,23 @@ function answerTo(msgs: readonly ChatMessage[], memberId: string): string[] {
 }
 
 /**
+ * Posts for the partner without counting as read what came in meanwhile: its agent never saw
+ * those (seen as a swallowed question when one came in while the post was being written).
+ */
+async function postUnread(
+  roomDir: string,
+  memberId: string,
+  handledThrough: number,
+  args: Record<string, unknown>,
+): ReturnType<typeof callGroupTool> {
+  try {
+    return await callGroupTool("handin_post", args);
+  } finally {
+    await rewindCursor(roomDir, memberId, handledThrough);
+  }
+}
+
+/**
  * The watcher. Returns why it stopped: the room closed or the member left, nothing came for
  * `idleMs`, or agy failed `maxFailures` times in a row.
  */
@@ -167,6 +184,7 @@ export async function runDelegate(params: {
       lastCount = count;
       const check = await checkSeat(memberId);
       if (check.kind === "gone") return "gone";
+      if (check.kind === "unreadable") lastCount = -1; // look again on the next round
       if (check.kind === "wake") {
         const rec = await readDelegate(roomDir, memberId);
         if (!rec) return "gone";
@@ -206,7 +224,7 @@ export async function runDelegate(params: {
           if (done) body = body.slice(DONE_MARK.length).trim();
           if (!body) body = "(finished, nothing more to add)";
           {
-            const res = await callGroupTool("handin_post", {
+            const res = await postUnread(roomDir, memberId, check.newest, {
               member_id: memberId,
               body,
               to: answerTo(check.messages, memberId),
@@ -219,9 +237,10 @@ export async function runDelegate(params: {
           const why = e instanceof Error ? e.message : String(e);
           log(`agy turn failed (${failures}/${maxFailures}): ${why}`);
           // Said in the room, so the question is not lost unseen (its messages already count as read).
-          await callGroupTool("handin_post", {
+          // A fixed note: the error itself (paths, agy's own output) stays in the local log.
+          await postUnread(roomDir, memberId, check.newest, {
             member_id: memberId,
-            body: `(Could not answer this turn: ${why.slice(0, 160)}. Ask again if it still matters.)`,
+            body: "(Could not answer this turn. Ask again if it still matters.)",
             to: answerTo(check.messages, memberId),
           }).catch(() => undefined);
           if (failures >= maxFailures) return "failing";

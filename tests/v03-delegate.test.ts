@@ -163,12 +163,13 @@ describe("handin delegate (background partner)", () => {
     let seen = 0;
     for (const [i, body] of ["one?", "two?", "three?"].entries()) {
       await claude("handin_post", { member_id: a["member_id"], body, to: ["Antigravity background"], author: "human" });
-      await until(() => agy.calls.length === (i + 1) * 2);
+      await until(() => agy.calls.length >= (i + 1) * 2);
       await until(async () => (seen += await notes(claude, a["member_id"])) >= i + 1);
     }
     expect(await running).toBe("failing");
     // Each failed turn said so in the room, so no question went unanswered unseen.
     expect(seen).toBe(3);
+    expect(agy.calls).toHaveLength(6);
   });
 
   it("takes its seat again when started a second time, instead of a second member or an error", async () => {

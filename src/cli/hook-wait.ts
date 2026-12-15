@@ -242,6 +242,8 @@ export async function findSeats(
 export type SeatCheck =
   | { kind: "wake"; code: string; memberId: string; roomDir: string; messages: ChatMessage[]; newest: number }
   | { kind: "gone" }
+  /** The room could not be read just now (a file mid-write, a sync lock): look again later. */
+  | { kind: "unreadable" }
   | { kind: "quiet" };
 
 /**
@@ -264,7 +266,9 @@ export async function checkSeat(memberId: string, wokenThrough = 0): Promise<Sea
     const newest = Math.max(...wanted.map((m) => m.seq));
     return { kind: "wake", code: formatCode(meta.short_code), memberId, roomDir, messages: unread, newest };
   } catch {
-    return { kind: "gone" };
+    // Not "gone": on Windows a read during someone else's write can fail for a moment, and
+    // treating that as "left the room" silently ended the watch (seen as a flaky test).
+    return { kind: "unreadable" };
   }
 }
 
@@ -441,6 +445,7 @@ export async function runHookWait(params: {
           });
           return continueOutput(client, wakeReason(check.code, check.memberId, text, left));
         }
+        if (check.kind === "unreadable") w.lastCount = -1; // look again on the next round
         if (check.kind === "gone") {
           watched.splice(k, 1);
           k--;
