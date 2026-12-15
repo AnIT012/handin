@@ -92,7 +92,7 @@ async function memberViews(roomDir: string, proj: ChatProjection, nowMs: number)
       chat_title: m.chat_title,
       active: nowMs - last < ACTIVE_WINDOW_MS,
       last_activity: last,
-      reach: await memberReach(roomDir, m.member_id, nowMs),
+      reach: await memberReach(roomDir, m.member_id, nowMs, m.client),
     });
   }
   return out;
@@ -542,7 +542,7 @@ export const VIEW_SCRIPT = `
     live: "\\u81ea\\u52d5\\u3067\\u66f4\\u65b0\\u4e2d",
     reconnecting: "\\u3064\\u306a\\u304e\\u76f4\\u3057\\u3066\\u3044\\u307e\\u3059",
     connecting: "\\u3064\\u306a\\u3044\\u3067\\u3044\\u307e\\u3059",
-    reach: { listening: "\\u3059\\u3050\\u8aad\\u307f\\u307e\\u3059", background: "\\u88cf\\u3067\\u5f85\\u6a5f\\u4e2d", next_input: "\\u6b21\\u306b\\u8a71\\u3057\\u304b\\u3051\\u305f\\u6642\\u306b\\u5c4a\\u304d\\u307e\\u3059" },
+    reach: { listening: "\\u3059\\u3050\\u8aad\\u307f\\u307e\\u3059", thinking: "\\u8003\\u3048\\u4e2d", dropbox: "Dropbox \\u7d4c\\u7531\\u3067\\u5c4a\\u304d\\u307e\\u3059", background: "\\u88cf\\u3067\\u5f85\\u6a5f\\u4e2d", next_input: "\\u6b21\\u306b\\u8a71\\u3057\\u304b\\u3051\\u305f\\u6642\\u306b\\u5c4a\\u304d\\u307e\\u3059" },
     seen: function (a) { return "\\u6700\\u7d42\\u78ba\\u8a8d " + a; },
     activeNow: "\\u3044\\u307e\\u52d5\\u3044\\u3066\\u3044\\u307e\\u3059",
     idle: "\\u6b62\\u307e\\u3063\\u3066\\u3044\\u307e\\u3059",
@@ -574,7 +574,7 @@ export const VIEW_SCRIPT = `
     closedRoom: "This room is closed",
     closedAgo: function (a) { return "Closed " + a; },
     live: "Updating live", reconnecting: "Reconnecting", connecting: "Connecting",
-    reach: { listening: "Reads right away", background: "Standing by in the background", next_input: "Gets it when you next type in its chat" },
+    reach: { listening: "Reads right away", thinking: "Thinking", dropbox: "Gets it through Dropbox", background: "Standing by in the background", next_input: "Gets it when you next type in its chat" },
     seen: function (a) { return "last seen " + a; },
     activeNow: "Active", idle: "Idle", wake: "Wake",
     close: "Close room",
@@ -726,7 +726,7 @@ export const VIEW_SCRIPT = `
       var context = [m.project, m.chat_title].filter(function (x) { return x; }).join(" \\u00b7 ");
       if (context) text.appendChild(el("span", "member-context", context));
       row.appendChild(text);
-      var stateBox = el("span", "member-state" + (m.reach === "next_input" ? "" : " on"));
+      var stateBox = el("span", "member-state" + (m.reach === "listening" || m.reach === "thinking" || m.reach === "background" ? " on" : ""));
       stateBox.appendChild(el("span", "reach", T.reach[m.reach] || T.reach.next_input));
       stateBox.appendChild(el("span", "seen", T.seen(T.ago(Date.now() - m.last_activity))));
       row.appendChild(stateBox);

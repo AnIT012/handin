@@ -1,3 +1,4 @@
+import { clearThinking, markThinking } from "./presence.js";
 import { spawn } from "node:child_process";
 import { mkdir, open, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -617,6 +618,7 @@ export async function runDelegate(params: {
         });
         try {
           log(`turn for ${check.code} (messages through ${check.newest})`);
+          await markThinking(roomDir, memberId);
           const pick = { model: rec.model ?? null, effort: rec.effort ?? null };
           let turn = await params.runAgy({ prompt, conversationId: rec.conversation_id, cwd: rec.cwd, mode: rec.mode, ...pick });
           // Read again before saving: `handin delegate` may have changed the record while agy ran.
@@ -627,6 +629,7 @@ export async function runDelegate(params: {
             turn = await params.runAgy({ prompt: NUDGE_PROMPT, conversationId: turn.conversationId, cwd: rec.cwd, mode: rec.mode, ...pick });
           }
           // A silent turn is a failed turn, never "nothing to say": the question would go unanswered unseen.
+          await clearThinking(roomDir, memberId);
           if (!turn.response.trim()) throw new Error("agy gave no reply");
           failures = 0;
           let body = turn.response.trim();
@@ -647,6 +650,7 @@ export async function runDelegate(params: {
             return "finished";
           }
         } catch (e) {
+          await clearThinking(roomDir, memberId);
           failures += 1;
           const why = e instanceof Error ? e.message : String(e);
           log(`agy turn failed (${failures}/${maxFailures}): ${why}`);

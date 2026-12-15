@@ -327,6 +327,28 @@ if (!args.includes("-m")) {
     expect(said.some((m) => /own Codex settings/.test(m["body"]))).toBe(true);
   });
 
+  it("shows a background helper as thinking only while its turn runs, and a phone (Duet) seat as reached through Dropbox", async () => {
+    const { claude, a, p, roomDir } = await roomWithPartner();
+    const rec = (await readDelegate(roomDir, p["member_id"]))!;
+    await writeDelegate(roomDir, { ...rec, disposable: true });
+    const { memberReach } = await import("../src/cli/presence.js");
+    let during = "";
+    const running = runDelegate({
+      memberId: p["member_id"],
+      runAgy: async () => {
+        during = await memberReach(roomDir, p["member_id"], Date.now());
+        return { conversationId: "c1", response: "[DONE] looked, all fine" };
+      },
+      pollMs: 30,
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await memberReach(roomDir, p["member_id"], Date.now())).toBe("background");
+    await claude("handin_post", { member_id: a["member_id"], body: "have a look", to: ["Antigravity background"] });
+    expect(await running).toBe("finished");
+    expect(during).toBe("thinking");
+    expect(await memberReach(roomDir, p["member_id"], Date.now(), "claude-duet")).toBe("dropbox");
+  });
+
   it("runs Claude Code as a helper too: plan mode, no settings or MCP servers, its own session, and says when it is not signed in", async () => {
     const script = join(home, "fake-claude.mjs");
     const log = join(home, "claude-calls.jsonl");

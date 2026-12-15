@@ -801,7 +801,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
         }
         const { memberReach } = await import("../cli/presence.js");
         const reachBefore = new Map<string, string>();
-        for (const m of activeMembers(projection)) reachBefore.set(m.member_id, await memberReach(roomDir, m.member_id, Date.now()));
+        for (const m of activeMembers(projection)) reachBefore.set(m.member_id, await memberReach(roomDir, m.member_id, Date.now(), m.client));
         const afterPost = await appendChatEvent(roomDir, meta, plan.value);
         const sent = afterPost.messages.find((m) => m.message_id === plan.value.message_id)!;
 
