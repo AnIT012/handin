@@ -549,6 +549,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
             workspaceDir: args.workspace_dir ?? null,
             ...(args.max_rounds_per_human ? { policy: { max_rounds_per_human: args.max_rounds_per_human } } : {}),
             humanLabel: args.human_label ?? null,
+            project: cleanLabel(args.project, 40) ?? projectFromCwd(process.cwd()),
             nowMs,
           }));
           created = true;
@@ -862,7 +863,7 @@ export function registerGroupChatTools(server: McpServer, ctx: ToolContext): voi
                 .slice(0, 10)
                 .map((r, i) => {
                   const who = r.members.map(partnerLabel);
-                  return `${i + 1}. ${r.code} — ${r.topic ?? r.name}${who.length ? ` · ${who.join(", ")}` : ""} · ${describeAge(r.updated_at, nowMs)}`;
+                  return `${i + 1}. ${r.code} — ${r.project ? `${r.project} / ` : ""}${r.topic ?? r.name}${who.length ? ` · ${who.join(", ")}` : ""} · ${describeAge(r.updated_at, nowMs)}`;
                 })
                 .join("\n");
         const first = withQuestions[0];

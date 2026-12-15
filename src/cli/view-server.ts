@@ -62,6 +62,8 @@ export interface ViewRoomSummary {
   names: string[];
   /** The AIs have used up their turns and are waiting for the human. */
   waiting_for_you: boolean;
+  /** The project the room belongs to (older rooms: the one most members are in); rooms are grouped by it. */
+  project: string | null;
 }
 
 export interface ViewRoomDetail {
@@ -92,6 +94,12 @@ async function memberViews(roomDir: string, proj: ChatProjection, nowMs: number)
   return out;
 }
 
+function mostCommon(values: Array<string | null>): string | null {
+  const counts = new Map<string, number>();
+  for (const v of values) if (v) counts.set(v, (counts.get(v) ?? 0) + 1);
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+}
+
 function topicOf(meta: GroupRoomMeta): string {
   return meta.topic ?? meta.name;
 }
@@ -114,6 +122,7 @@ export async function viewRooms(nowMs = Date.now()): Promise<ViewRoomSummary[]> 
         who: members.map((m) => (m.project ? `${m.name} · ${m.project}` : m.name)).join(", "),
         names: members.map((m) => m.name),
         waiting_for_you: !closed && remainingAiTurns(projection, meta.policy) === 0,
+        project: meta.project ?? mostCommon(members.map((m) => m.project)),
       });
     } catch {
       // A room that cannot be read is left out of the list.
@@ -514,6 +523,7 @@ export const VIEW_SCRIPT = `
   var T = JA ? {
     active: "\\u52d5\\u3044\\u3066\\u3044\\u308b\\u90e8\\u5c4b",
     earlier: "\\u524d\\u306e\\u90e8\\u5c4b",
+    noProject: "\\u305d\\u306e\\u4ed6",
     empty: "\\u307e\\u3060\\u90e8\\u5c4b\\u304c\\u3042\\u308a\\u307e\\u305b\\u3093\\u3002AI \\u306e\\u30c1\\u30e3\\u30c3\\u30c8\\u304b\\u3089\\u958b\\u3051\\u307e\\u3059\\u3002",
     pick: "\\u5de6\\u306e\\u4e00\\u89a7\\u304b\\u3089\\u90e8\\u5c4b\\u3092\\u9078\\u3093\\u3067\\u304f\\u3060\\u3055\\u3044\\u3002",
     nothing: "\\u3053\\u306e\\u90e8\\u5c4b\\u3067\\u306f\\u3001\\u307e\\u3060\\u8ab0\\u3082\\u8a71\\u3057\\u3066\\u3044\\u307e\\u305b\\u3093\\u3002",
@@ -546,7 +556,7 @@ export const VIEW_SCRIPT = `
       return Math.floor(d / 7) + "\\u9031\\u9593\\u524d";
     }
   } : {
-    active: "Active rooms", earlier: "Earlier",
+    active: "Active rooms", earlier: "Earlier", noProject: "Other",
     empty: "No rooms yet. Open one from an AI chat.",
     pick: "Pick a room on the left.",
     nothing: "Nothing has been said in this room yet.",
@@ -671,13 +681,23 @@ export const VIEW_SCRIPT = `
     }
     var open = rooms.filter(function (r) { return !r.closed; });
     var shut = rooms.filter(function (r) { return r.closed; });
+    // Rooms of one project together, each project under its name (only when there is more than one).
+    var many = rooms.some(function (r) { return (r.project || "") !== (rooms[0].project || ""); });
+    function byProject(group) {
+      var order = [];
+      group.forEach(function (r) { var p = r.project || ""; if (order.indexOf(p) < 0) order.push(p); });
+      order.forEach(function (p) {
+        if (many) list.appendChild(el("p", "proj", p || T.noProject));
+        group.filter(function (r) { return (r.project || "") === p; }).forEach(function (r) { list.appendChild(roomRow(r)); });
+      });
+    }
     if (open.length) {
       list.appendChild(el("p", "sec", T.active));
-      open.forEach(function (r) { list.appendChild(roomRow(r)); });
+      byProject(open);
     }
     if (shut.length) {
       list.appendChild(el("p", "sec", T.earlier));
-      shut.forEach(function (r) { list.appendChild(roomRow(r)); });
+      byProject(shut);
     }
   }
 
@@ -838,6 +858,7 @@ button { font:inherit; color:inherit; }
 .brand { font-size:22px; font-weight:700; margin:2px 10px 10px; letter-spacing:-.01em; }
 #rooms { flex:1; overflow:auto; min-height:0; }
 .sec { font-size:13px; font-weight:700; color:var(--sub); margin:16px 10px 8px; }
+.proj { font-size:12px; font-weight:600; color:var(--sub); margin:10px 12px 4px; opacity:.85; }
 .room { width:100%; display:flex; align-items:center; gap:12px; text-align:left; border:0; background:transparent; padding:11px 10px; border-radius:14px; cursor:pointer; margin-bottom:2px; }
 .room:hover { background:var(--chip); }
 .room.selected { background:var(--raise); box-shadow:0 0 0 1px var(--line); }

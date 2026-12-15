@@ -182,6 +182,20 @@ describe("which project and chat each AI is in", () => {
     const port = portOf(view);
     const list = JSON.parse((await raw(port, "/api/rooms", { headers: { "x-handin-token": view.token } })).body).rooms;
     expect(list[0].who).toBe("Claude · my-app, Antigravity · web");
+    // The room keeps the project it was opened in, and the room list leads with it.
+    expect(list[0].project).toBe("my-app");
+    expect(String(rooms.json["display"])).toContain(`${code} — my-app / login`);
+    expect(rooms.json["rooms"][0].project).toBe("my-app");
+    // A word for the project finds its rooms (no new argument needed).
+    const other = await callGroupTool("handin_join", { name: "Claude", project: "shop", topic: "pricing" });
+    const found = await callGroupTool("handin_rooms", { query: "my-app" });
+    expect(found.json["rooms"].map((r: { code: string }) => r.code)).toEqual([code]);
+    expect(String(other.json["code"])).not.toBe(code);
+    // Found by its project even after the chat that opened it left.
+    const b = await callGroupTool("handin_join", { name: "Antigravity", code: other.json["code"], project: "elsewhere" });
+    await callGroupTool("handin_leave", { member_id: other.json["member_id"] });
+    expect(b.json["ok"]).toBe(true);
+    expect((await callGroupTool("handin_rooms", { query: "shop" })).json["rooms"].map((r: { code: string }) => r.code)).toEqual([other.json["code"]]);
     const room = JSON.parse((await raw(port, `/api/rooms/${encodeURIComponent(code)}`, { headers: { "x-handin-token": view.token } })).body).room;
     expect(room.members[0]).toMatchObject({ project: "my-app", chat_title: "Fix login bug" });
   });
@@ -212,7 +226,11 @@ describe("handin view page", () => {
 
   it("runs in a fake browser and inserts room text only as text", async () => {
     const harness = fakeBrowser("tok123");
-    const rooms = [{ code: "#ABCD", topic: EVIL, ai_count: 2, active: true, closed: false, updated_at: 1 }];
+    const rooms = [
+      { code: "#ABCD", topic: EVIL, ai_count: 2, active: true, closed: false, updated_at: 1, project: "my-app" },
+      { code: "#EFGH", topic: "other", ai_count: 1, active: true, closed: false, updated_at: 1, project: "shop" },
+      { code: "#IJKL", topic: "again", ai_count: 1, active: true, closed: false, updated_at: 1, project: "my-app" },
+    ];
     const room = {
       code: "#ABCD",
       topic: EVIL,
@@ -232,6 +250,10 @@ describe("handin view page", () => {
     harness.run();
     await harness.settle();
 
+    // Rooms of one project together, under the project's name.
+    expect(harness.findAll((e) => e.className === "proj").map((e) => e.textContent)).toEqual(["my-app", "shop"]);
+    const order = harness.findAll((e) => e.className === "proj" || e.className.split(" ").includes("room")).map((e) => (e.className === "proj" ? `[${e.textContent}]` : e.text().includes("again") ? "again" : e.text().includes("other") ? "other" : "evil"));
+    expect(order).toEqual(["[my-app]", "evil", "again", "[shop]", "other"]);
     const roomButton = harness.find((e) => e.className.split(" ").includes("room"));
     expect(roomButton?.text()).toContain(EVIL);
     expect(harness.byId("room-code").textContent).toBe("#ABCD");
