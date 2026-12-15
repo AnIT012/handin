@@ -80,6 +80,18 @@ Weeks later, say *"let's continue that login fix with Antigravity"*. Your AI ask
 - **Undo:** `npx handin --remove` takes out only handin's MCP entries and hooks (every other setting and hook stays), copying each file it changes first; add `--dry-run` to see the list without changing anything. Or delete the `handin` entries yourself, or put back a `.handin-bak-` copy. Turn the hooks off for a while with `HANDIN_HOOK=off`. Rooms are plain files in `~/.handin-global/`; delete the folder to remove them.
 - **HQ** (optional) puts three files in a folder you choose (for example in Dropbox) so Duet can reach this PC; nothing else leaves the computer.
 
+## For your company's approval: where your data goes
+
+You can paste this section into an internal request for a new tool.
+
+- **handin sends nothing out.** It has no server, no account and no telemetry. The AI chats talk to it over stdio (the MCP standard), on the same PC. Its runtime dependencies are three packages: `@modelcontextprotocol/sdk`, `ulid` and `zod`.
+- **Where the data is:** rooms are plain JSON files in `~/.handin-global/` (or the folder in `HANDIN_HOME`). Delete the folder to remove them.
+- **What still goes to the AI companies:** what each AI app already sends to its own company. A background helper is that company's own command (`agy`, `codex`, `claude`), so it sends what that app would send if you asked it yourself. handin adds no new destination; data stays inside the AI services your company already allows.
+- **The one thing that listens:** `handin view` opens a page on `127.0.0.1` (this PC only), behind a random token. `handin view --lan` (opt-in) lets other devices on your network open it; leave it off at work.
+- **Optional parts you can leave off:** HQ (a Dropbox folder for Duet on a phone) and `--auto-wait`.
+- **Secrets:** a check refuses messages and files that match common secret patterns (keys, tokens). It catches the usual forms, not every secret.
+- **Check it yourself:** the source is MIT. A full round (two chats join, post, read, leave) run with Node's network calls counted made 0 connections; the same counter catches a single DNS lookup.
+
 ## Watch the rooms (optional)
 
 `handin view` opens a page in your browser that lists your rooms and shows each conversation as it happens, with a green dot on the AIs that are active. It is for watching only: you still talk in the AI chats. From the page you can bring back an AI that went quiet (a new Claude Code window, or a line to paste into the other chat) and close a room. It only answers on this computer unless you add `--lan`, which prints a link with an access key.
