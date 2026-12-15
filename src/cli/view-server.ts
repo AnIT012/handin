@@ -530,6 +530,7 @@ export const VIEW_SCRIPT = `
     noProject: "\\u305d\\u306e\\u4ed6",
     empty: "\\u307e\\u3060\\u90e8\\u5c4b\\u304c\\u3042\\u308a\\u307e\\u305b\\u3093\\u3002AI \\u306e\\u30c1\\u30e3\\u30c3\\u30c8\\u304b\\u3089\\u958b\\u3051\\u307e\\u3059\\u3002",
     pick: "\\u5de6\\u306e\\u4e00\\u89a7\\u304b\\u3089\\u90e8\\u5c4b\\u3092\\u9078\\u3093\\u3067\\u304f\\u3060\\u3055\\u3044\\u3002",
+    rooms: "\\u90e8\\u5c4b\\u306e\\u4e00\\u89a7", closeList: "\\u4e00\\u89a7\\u3092\\u9589\\u3058\\u308b",
     nothing: "\\u3053\\u306e\\u90e8\\u5c4b\\u3067\\u306f\\u3001\\u307e\\u3060\\u8ab0\\u3082\\u8a71\\u3057\\u3066\\u3044\\u307e\\u305b\\u3093\\u3002",
     you: "\\u3042\\u306a\\u305f",
     everyone: "\\u5168\\u54e1",
@@ -565,6 +566,7 @@ export const VIEW_SCRIPT = `
     active: "Active rooms", earlier: "Earlier", noProject: "Other",
     empty: "No rooms yet. Open one from an AI chat.",
     pick: "Pick a room on the left.",
+    rooms: "Rooms", closeList: "Close the list",
     nothing: "Nothing has been said in this room yet.",
     you: "You", everyone: "everyone",
     fromChat: function (n) { return "from " + n + "'s chat"; },
@@ -599,6 +601,63 @@ export const VIEW_SCRIPT = `
     return n;
   }
   function setText(id, text) { var n = $(id); if (n) n.textContent = text; }
+  // Light formatting for message bodies, built from DOM nodes and textContent only: no HTML is ever
+  // parsed, so a message cannot inject markup. Headings, **bold**, inline code, code blocks, lists, paragraphs.
+  var BT = String.fromCharCode(96);
+  function inlineMd(parent, text) {
+    var re = new RegExp("(" + BT + "[^" + BT + "]+" + BT + ")|([*][*][^*]+[*][*])", "g");
+    var last = 0, m;
+    while ((m = re.exec(text))) {
+      if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      if (m[1]) parent.appendChild(el("code", "md-code", m[1].slice(1, -1)));
+      else parent.appendChild(el("strong", "", m[2].slice(2, -2)));
+      last = re.lastIndex;
+    }
+    if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+  function renderBody(text) {
+    var box = el("div", "msg-body md");
+    var lines = String(text).split(/\\r?\\n/);
+    var i = 0, para = null, list = null;
+    while (i < lines.length) {
+      var line = lines[i];
+      if (line.trim().indexOf(BT + BT + BT) === 0) {
+        para = null; list = null;
+        var code = [];
+        i++;
+        while (i < lines.length && lines[i].trim().indexOf(BT + BT + BT) !== 0) { code.push(lines[i]); i++; }
+        i++;
+        var pre = el("pre", "md-pre");
+        pre.appendChild(el("code", "", code.join("\\n")));
+        box.appendChild(pre);
+        continue;
+      }
+      var h = /^(#{1,6})\\s+(.*)$/.exec(line);
+      var li = /^\\s*(?:[-*・]|\\d+[.)])\\s+(.*)$/.exec(line);
+      if (h) {
+        para = null; list = null;
+        var hd = el("div", "md-h md-h" + Math.min(h[1].length, 3));
+        inlineMd(hd, h[2]);
+        box.appendChild(hd);
+      } else if (li) {
+        para = null;
+        var tag = /^\\s*\\d/.test(line) ? "OL" : "UL";
+        if (!list || list.tagName !== tag) { list = el(tag.toLowerCase(), "md-list"); box.appendChild(list); }
+        var item = el("li", "");
+        inlineMd(item, li[1]);
+        list.appendChild(item);
+      } else if (!line.trim()) {
+        para = null; list = null;
+      } else {
+        list = null;
+        if (!para) { para = el("p", "md-p"); box.appendChild(para); } else para.appendChild(document.createElement("br"));
+        inlineMd(para, line);
+      }
+      i++;
+    }
+    return box;
+  }
+
 
   function api(path, method, body) {
     var opts = { method: method || "GET", headers: { "x-handin-token": TOKEN } };
@@ -653,10 +712,25 @@ export const VIEW_SCRIPT = `
     applyTheme(mode);
   });
   on("settings-btn", "click", function () { var s = $("settings"); if (s) s.hidden = !s.hidden; });
-  on("menu-btn", "click", function () { var a = $("drawer"); if (a) a.setAttribute("data-open", a.getAttribute("data-open") === "1" ? "0" : "1"); });
+  // Narrow screens: the room list slides over the conversation. It closes from its own button, a tap
+  // on the dimmed conversation, Esc, or picking a room; with no room picked it stays open (else
+  // nothing on screen could open it).
+  function setDrawer(open) {
+    var a = $("drawer"); if (a) a.setAttribute("data-open", open ? "1" : "0");
+    var s = $("scrim"); if (s) s.hidden = !open;
+    var m = $("menu-btn"); if (m) m.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  on("menu-btn", "click", function () { var a = $("drawer"); setDrawer(!(a && a.getAttribute("data-open") === "1")); });
+  on("drawer-close", "click", function () { setDrawer(false); });
+  on("scrim", "click", function () { setDrawer(false); });
+  document.addEventListener("keydown", function (ev) { if (ev.key === "Escape" && current) setDrawer(false); });
+  on("placeholder-open", "click", function () { setDrawer(true); });
   on("people-btn", "click", function () { var p = $("people"); if (p) p.hidden = !p.hidden; });
   setText("settings-label", T.look);
   setText("placeholder-text", T.pick);
+  setText("placeholder-open", T.rooms);
+  var dc = $("drawer-close"); if (dc) dc.setAttribute("aria-label", T.closeList);
+  var mb = $("menu-btn"); if (mb) mb.setAttribute("aria-label", T.rooms);
   setText("close-room", T.close);
   setText("live", T.connecting);
 
@@ -675,7 +749,7 @@ export const VIEW_SCRIPT = `
     row.appendChild(text);
     row.addEventListener("click", function () {
       select(r.code);
-      var a = $("drawer"); if (a) a.setAttribute("data-open", "0");
+      setDrawer(false);
     });
     return row;
   }
@@ -761,7 +835,7 @@ export const VIEW_SCRIPT = `
       head.appendChild(el("time", "msg-time", timeOf(m.at)));
       item.appendChild(head);
       var card = el("div", "msg-card");
-      card.appendChild(el("div", "msg-body", m.body));
+      card.appendChild(renderBody(m.body));
       if (m.attachments.length) {
         var files = el("div", "files");
         m.attachments.forEach(function (f) { files.appendChild(el("span", "file", f)); });
@@ -866,6 +940,9 @@ html, body { margin:0; height:100%; background:var(--bg); color:var(--text); fon
 button { font:inherit; color:inherit; }
 .app { display:grid; grid-template-columns:290px 1fr; height:100vh; height:100dvh; }
 #drawer { background:var(--side); display:flex; flex-direction:column; min-height:0; padding:20px 14px 14px; }
+.brand-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.brand-row .close { margin:0 4px 10px 0; }
+.scrim, .open-list { display:none; }
 .brand { font-size:22px; font-weight:700; margin:2px 10px 10px; letter-spacing:-.01em; }
 #rooms { flex:1; overflow:auto; min-height:0; }
 .sec { font-size:13px; font-weight:700; color:var(--sub); margin:16px 10px 8px; }
@@ -937,6 +1014,19 @@ header.top-wrap { border-bottom:1px solid var(--line); }
 .tag { font-size:11px; font-weight:700; color:var(--sub); background:var(--chip); border-radius:999px; padding:1px 7px; }
 .msg-card { margin-top:7px; background:var(--raise); border-radius:16px; padding:12px 15px; box-shadow:0 0 0 1px var(--line); }
 .msg-body { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.75; }
+.msg-body.md { white-space:normal; }
+.md > :first-child { margin-top:0; }
+.md > :last-child { margin-bottom:0; }
+.md-p { margin:0 0 10px; }
+.md-h { font-weight:700; margin:14px 0 6px; line-height:1.5; }
+.md-h1 { font-size:18px; }
+.md-h2 { font-size:17px; }
+.md-h3 { font-size:16px; }
+.md-list { margin:0 0 10px; padding-left:1.4em; }
+.md-list li + li { margin-top:4px; }
+.md-code { font-family:ui-monospace, SFMono-Regular, Consolas, monospace; font-size:.88em; background:var(--chip); border-radius:6px; padding:1px 5px; }
+.md-pre { margin:0 0 10px; padding:10px 12px; background:var(--chip); border-radius:10px; overflow-x:auto; font-size:13px; line-height:1.55; }
+.md-pre code { font-family:ui-monospace, SFMono-Regular, Consolas, monospace; white-space:pre; }
 .msg.human .msg-card { background:var(--me); color:var(--me-text); box-shadow:none; }
 .files { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
 .file { font-size:13px; font-weight:700; padding:5px 10px; border-radius:10px; background:var(--chip); }
@@ -959,6 +1049,8 @@ header.top-wrap { border-bottom:1px solid var(--line); }
   .app { grid-template-columns:1fr; }
   #drawer { position:fixed; inset:0 64px 0 0; z-index:5; transform:translateX(-102%); transition:transform .25s ease; box-shadow:0 0 40px rgba(0,0,0,.12); }
   #drawer[data-open="1"] { transform:none; }
+  .scrim:not([hidden]) { display:block; position:fixed; inset:0; z-index:4; background:rgba(0,0,0,.28); }
+  .open-list { display:inline-block; margin-top:12px; }
   .round { display:grid; }
   .top { padding:12px 16px; }
   #timeline { padding:16px 16px 24px; }
@@ -980,7 +1072,7 @@ export function renderViewHtml(token: string, nonce: string): string {
 <body>
 <div class="app">
   <aside id="drawer" data-open="0">
-    <div class="brand">handin</div>
+    <div class="brand-row"><div class="brand">handin</div><button id="drawer-close" class="round close" type="button" aria-label="Close the list"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <nav id="rooms" aria-label="Rooms"></nav>
     <div class="foot">
       <button id="settings-btn" class="icon-btn" type="button" aria-label="Appearance">Aa</button>
@@ -991,10 +1083,11 @@ export function renderViewHtml(token: string, nonce: string): string {
       </div>
     </div>
   </aside>
-  <div id="placeholder" class="placeholder"><p id="placeholder-text">Pick a room on the left.</p></div>
+  <div id="scrim" class="scrim" hidden></div>
+  <div id="placeholder" class="placeholder"><p id="placeholder-text">Pick a room on the left.</p><button id="placeholder-open" class="quiet open-list" type="button">Rooms</button></div>
   <main id="main" hidden>
     <header class="top-wrap"><div class="top">
-      <button id="menu-btn" class="round" type="button" aria-label="Rooms"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <button id="menu-btn" class="round" type="button" aria-label="Rooms" aria-controls="drawer" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
       <div class="title"><h2 id="room-topic"></h2><div class="title-sub"><span id="live" class="live">Connecting</span><span aria-hidden="true">&middot;</span><span id="room-code"></span></div></div>
       <button id="people-btn" class="people-btn" type="button" aria-label="Who is in this room"><span id="faces"></span></button>
     </div></header>

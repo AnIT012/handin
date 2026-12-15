@@ -258,7 +258,7 @@ describe("handin view page", () => {
     expect(roomButton?.text()).toContain(EVIL);
     expect(harness.byId("room-code").textContent).toBe("#ABCD");
     expect(harness.find((e) => e.className === "member-context")?.textContent).toBe("my-app \u00b7 Fix login");
-    const body = harness.find((e) => e.className === "msg-body");
+    const body = harness.find((e) => e.className === "msg-body md");
     expect(body?.textContent).toBe(EVIL);
     expect(harness.find((e) => e.className === "file")?.textContent).toBe("fix.diff");
     expect(harness.created.filter((t) => t === "input" || t === "textarea")).toEqual([]);
@@ -267,7 +267,21 @@ describe("handin view page", () => {
 
     // A live update over SSE replaces the timeline.
     harness.emit("room", { ...room, messages: [...room.messages, { ...room.messages[0], seq: 2, body: "second" }] });
-    expect(harness.findAll((e) => e.className === "msg-body").map((e) => e.textContent)).toEqual([EVIL, "second"]);
+    expect(harness.findAll((e) => e.className === "msg-body md").map((e) => e.textContent)).toEqual([EVIL, "second"]);
+
+    // Light formatting, still built from text nodes only (innerHTML throws in this fake).
+    const fence = "`".repeat(3);
+    const md = ["### Plan", "- **bold** and `code`", "1. first", "", "para one", "line two", fence, "<b>x</b>", fence].join("\n");
+    harness.emit("room", { ...room, messages: [{ ...room.messages[0], seq: 3, body: md }] });
+    const box = harness.find((e) => e.className === "msg-body md")!;
+    const tags = box.walk().map((e) => e.tag);
+    expect(harness.find((e) => e.className === "md-h md-h3")?.textContent).toBe("Plan");
+    expect(box.walk().find((e) => e.tag === "strong")?.textContent).toBe("bold");
+    expect(harness.find((e) => e.className === "md-code")?.textContent).toBe("code");
+    expect(tags.filter((t) => t === "ul" || t === "ol")).toEqual(["ul", "ol"]);
+    expect(harness.find((e) => e.className === "md-p")?.walk().map((e) => e.tag)).toContain("br");
+    expect(harness.find((e) => e.className === "md-pre")?.textContent).toBe("<b>x</b>"); // shown as text, never as markup
+    expect(tags).not.toContain("b");
 
     // Only the idle member gets a Wake button; pressing it posts to /wake with the token.
     const wake = harness.find((e) => e.tag === "button" && e.textContent === "Wake");
@@ -383,6 +397,9 @@ class FakeEl {
   text(): string {
     return this.textContent;
   }
+  get tagName(): string {
+    return this.tag.toUpperCase();
+  }
   appendChild(c: FakeEl): FakeEl {
     this.children.push(c);
     return c;
@@ -430,6 +447,13 @@ function fakeBrowser(token: string, nav: Record<string, unknown> = {}, osDark = 
       created.push(tag);
       return new FakeEl(tag);
     },
+    createTextNode: (text: string) => {
+      created.push("#text");
+      const t = new FakeEl("#text");
+      t.textContent = text;
+      return t;
+    },
+    addEventListener: () => {},
     querySelector: (sel: string) => all().find((e) => e.className.split(" ").includes(sel.replace(/^\./, ""))) ?? null,
     documentElement: root,
   };
