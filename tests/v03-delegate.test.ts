@@ -26,16 +26,32 @@ async function tempDir(prefix: string): Promise<string> {
   return d;
 }
 
+/**
+ * One chat. `heard` keeps every message any call brought back: a quick answer can come back with
+ * handin_post itself (it reads what is new after sending), and then handin_read has nothing left.
+ */
 async function agent() {
   const [ct, st] = InMemoryTransport.createLinkedPair();
   const server = createHandinMcpServer({ defaultRoomDir: home });
   const client = new Client({ name: "t", version: "0.3.0" });
   await server.connect(st);
   await client.connect(ct);
-  return async (tool: string, args: Json): Promise<Json> => {
+  const heard = new Map<string, string>();
+  const call = async (tool: string, args: Json): Promise<Json> => {
     const res = (await client.callTool({ name: tool, arguments: args })) as { content: Array<{ text?: string }> };
-    return JSON.parse(res.content[0]?.text ?? "{}") as Json;
+    const json = JSON.parse(res.content[0]?.text ?? "{}") as Json;
+    for (const m of (Array.isArray(json["messages"]) ? json["messages"] : []) as Json[]) heard.set(String(m["seq"]), String(m["body"]));
+    return json;
   };
+  return Object.assign(call, { heard });
+}
+
+type Agent = Awaited<ReturnType<typeof agent>>;
+
+/** Reads the room, then counts everything this chat has heard so far that matches. */
+async function heardSoFar(chat: Agent, memberId: string, what: RegExp): Promise<number> {
+  await chat("handin_read", { member_id: memberId });
+  return [...chat.heard.values()].filter((body) => what.test(body)).length;
 }
 
 interface Call {
@@ -80,10 +96,8 @@ async function roomWithPartner(rounds?: number) {
   return { claude, partner, a, p, roomDir };
 }
 
-/** How many new "could not answer" notes the partner said since the last read. */
-async function notes(claude: (n: string, a: Json) => Promise<Json>, memberId: string): Promise<number> {
-  return ((await claude("handin_read", { member_id: memberId }))["messages"] as Json[] | undefined ?? []).filter((m) => /Could not answer this turn/.test(m["body"])).length;
-}
+/** How many "could not answer" notes the partner has said so far. */
+const notes = (chat: Agent, memberId: string): Promise<number> => heardSoFar(chat, memberId, /Could not answer this turn/);
 
 async function until(cond: () => Promise<boolean> | boolean, ms = 4000): Promise<void> {
   const end = Date.now() + ms;
@@ -127,7 +141,7 @@ describe("handin delegate (background partner)", () => {
     expect(first.prompt).toMatch(/Never run commands/);
     expect(first.prompt).toMatch(/<room-messages id="[0-9a-f]+">/);
 
-    await until(async () => (await claude("handin_read", { member_id: a["member_id"] }))["messages"]?.some?.((m: Json) => /test 3/.test(m["body"])) ?? false);
+    await until(async () => (await heardSoFar(claude, a["member_id"], /test 3/)) > 0);
 
     // `handin delegate` run again while the watcher works: its change must survive the next save.
     const cur = (await readDelegate(roomDir, p["member_id"]))!;
@@ -150,7 +164,7 @@ describe("handin delegate (background partner)", () => {
     const agy = fakeAgy(["", "Three tabs; two hide the log."]);
     const running = runDelegate({ memberId: p["member_id"], runAgy: agy.run, pollMs: 30 });
     await claude("handin_post", { member_id: a["member_id"], body: "three tabs or two?", to: ["Antigravity background"] });
-    await until(async () => (await claude("handin_read", { member_id: a["member_id"] }))["messages"]?.some?.((m: Json) => /hide the log/.test(m["body"])) ?? false);
+    await until(async () => (await heardSoFar(claude, a["member_id"], /hide the log/)) > 0);
     expect(agy.calls).toHaveLength(2);
     expect(agy.calls[1]!.conversationId).toBe("conv-xyz");
     expect(agy.calls[1]!.prompt).toBe(NUDGE_PROMPT);
@@ -164,9 +178,11 @@ describe("handin delegate (background partner)", () => {
     const running = runDelegate({ memberId: p["member_id"], runAgy: agy.run, pollMs: 30, maxFailures: 3 });
     let seen = 0;
     for (const [i, body] of ["one?", "two?", "three?"].entries()) {
-      await claude("handin_post", { member_id: a["member_id"], body, to: ["Antigravity background"], author: "human" });
+      // The second time the note comes back with the post itself, as on a slow machine.
+      const wait = i === 1 ? { wait_reply_ms: 1500 } : {};
+      await claude("handin_post", { member_id: a["member_id"], body, to: ["Antigravity background"], author: "human", ...wait });
       await until(() => agy.calls.length >= (i + 1) * 2);
-      await until(async () => (seen += await notes(claude, a["member_id"])) >= i + 1);
+      await until(async () => (seen = await notes(claude, a["member_id"])) >= i + 1);
     }
     expect(await running).toBe("failing");
     // Each failed turn said so in the room, so no question went unanswered unseen.
@@ -580,7 +596,7 @@ else console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_m
     for (const body of ["two?", "three?"]) {
       await claude("handin_post", { member_id: a["member_id"], body, to: ["Antigravity background"], author: "human" });
       await until(() => agy.calls.length === (body === "two?" ? 2 : 3));
-      await until(async () => (seen += await notes(claude, a["member_id"])) >= (body === "two?" ? 2 : 3));
+      await until(async () => (seen = await notes(claude, a["member_id"])) >= (body === "two?" ? 2 : 3));
     }
     expect(await running).toBe("failing");
   });
